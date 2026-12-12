@@ -112,11 +112,14 @@ type replayRequestBody struct {
 
 // researchReplayBody 是 replay 的响应（202 新建 attempt / 200 幂等重放）。
 type researchReplayBody struct {
-	TrialID          string `json:"trial_id"`
-	Attempt          int    `json:"attempt"`
-	ParentJobID      string `json:"parent_job_id"`
-	Status           string `json:"status"`
-	ProtocolHash     string `json:"protocol_hash"`
+	TrialID      string `json:"trial_id"`
+	Attempt      int    `json:"attempt"`
+	ParentJobID  string `json:"parent_job_id"`
+	Status       string `json:"status"`
+	ProtocolHash string `json:"protocol_hash"`
+	// DefinitionHash 是本次 attempt 绑定的策略定义身份（F4）。
+	// 回执必须把它带回去，客户端才能核对「重放的是哪份定义」。
+	DefinitionHash   string `json:"definition_hash"`
 	IdempotentReplay bool   `json:"idempotent_replay,omitempty"`
 	Created          bool   `json:"created"`
 }
@@ -258,6 +261,7 @@ func (s *Server) replayResearchProtocol(w http.ResponseWriter, r *http.Request) 
 		TrialID: result.Trial.TrialID, Attempt: result.Trial.Attempt,
 		ParentJobID: result.Trial.ParentJobID, Status: result.Trial.Status,
 		ProtocolHash:     result.Trial.ProtocolHash,
+		DefinitionHash:   result.Trial.DefinitionHash,
 		IdempotentReplay: result.Replayed, Created: result.Created,
 	})
 }

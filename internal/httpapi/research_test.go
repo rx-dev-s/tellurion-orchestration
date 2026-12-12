@@ -352,13 +352,18 @@ func TestResearchReplayHTTP(t *testing.T) {
 		t.Fatalf("replay = %d (%s), want 202", code, resp)
 	}
 	var first struct {
-		TrialID     string `json:"trial_id"`
-		Attempt     int    `json:"attempt"`
-		ParentJobID string `json:"parent_job_id"`
+		TrialID        string `json:"trial_id"`
+		Attempt        int    `json:"attempt"`
+		ParentJobID    string `json:"parent_job_id"`
+		DefinitionHash string `json:"definition_hash"`
 	}
 	mustDecode(t, resp, &first)
 	if first.TrialID == "" || first.Attempt != 1 || first.ParentJobID == "" {
 		t.Fatalf("replay body = %+v", first)
+	}
+	// F4：回执必须带回定义身份，客户端才能核对「重放的是哪份定义」。
+	if first.DefinitionHash != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+		t.Fatalf("replay 回执 definition_hash = %q，want 请求值", first.DefinitionHash)
 	}
 
 	// 幂等重放：200，同一 trial/attempt。
