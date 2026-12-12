@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strings"
 
+	ctresearch "github.com/ruoxizhnya/tellurion-contracts/research"
 	"tellurion-orchestration/internal/research"
 )
 
@@ -98,17 +99,8 @@ type protocolRegisterBody struct {
 	Created     bool   `json:"created"`
 }
 
-// replayRequestBody 是 replay 的全部入参。
-//
-// **三维**：幂等键、策略定义身份（`definition_hash`，必填）与可选 trial_id。
-// 没有日期 / 票池 / 成本 / 参数 —— 那些只能来自冻结协议（设计 §7.1「拒绝覆盖字段」）。
-// 未知字段由 `decodeBody` 的 DisallowUnknownFields 拒绝（400），所以「传个日期想覆盖」
-// 在传输层就失败。
-type replayRequestBody struct {
-	IdempotencyKey string `json:"idempotency_key"`
-	DefinitionHash string `json:"definition_hash"`
-	TrialID        string `json:"trial_id,omitempty"`
-}
+// replayRequestBody 已收编为 contracts:research.ReplayRequest（F4 / ODR-078 D4）：
+// 请求形状与 64-hex / 32-hex 校验两侧共用同一实现，不在本仓重复声明。
 
 // researchReplayBody 是 replay 的响应（202 新建 attempt / 200 幂等重放）。
 type researchReplayBody struct {
@@ -237,8 +229,19 @@ func (s *Server) getResearchProtocol(w http.ResponseWriter, r *http.Request) {
 
 // replayResearchProtocol 见 docs/api-schema.md §9。
 func (s *Server) replayResearchProtocol(w http.ResponseWriter, r *http.Request) {
-	var body replayRequestBody
+	// F4：入参形状与校验口径来自 contracts（多带日期/票池/参数即 400 unknown_field）。
+	var body ctresearch.ReplayRequest
 	if err := decodeBody(w, r, &body); err != nil {
+		writeInvalidParams(w, err)
+		return
+	}
+	// definition_hash 的两种 400 码（required / invalid）由服务包哨兵给出，
+	// 保证既有调用方读到的错误码不变；其余形状（幂等键 / trial_id）用契约校验。
+	if err := research.ValidateDefinitionHash(body.DefinitionHash); err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := body.Validate(); err != nil {
 		writeInvalidParams(w, err)
 		return
 	}

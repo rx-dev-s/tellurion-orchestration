@@ -17,6 +17,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	ctresearch "github.com/ruoxizhnya/tellurion-contracts/research"
 )
 
 // BindingState 是一条 trial 行的策略定义绑定状态（三态，见设计 §6.1 / §6.3）。
@@ -49,20 +51,17 @@ type DefinitionResolver interface {
 }
 
 // ValidateDefinitionHash 校验请求自带的 definition_hash（64 位小写 hex）。
+//
+// F4（ODR-078 D4）：hex 判定委托 contracts:research.IsLowerHex64 —— agent /
+// orchestration 两侧共用同一实现，不在各自仓维护第二份字符循环。哨兵错误
+// 保留在这里，reason 里仍能区分「缺失」与「形状错」。
 func ValidateDefinitionHash(h string) error {
 	h = strings.TrimSpace(h)
 	if h == "" {
 		return ErrDefinitionHashRequired
 	}
-	if len(h) != 64 {
+	if !ctresearch.IsLowerHex64(h) {
 		return fmt.Errorf("%w: length %d", ErrDefinitionHashInvalid, len(h))
-	}
-	for i := 0; i < len(h); i++ {
-		c := h[i]
-		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
-			continue
-		}
-		return fmt.Errorf("%w: offset %d is %q", ErrDefinitionHashInvalid, i, string(c))
 	}
 	return nil
 }
