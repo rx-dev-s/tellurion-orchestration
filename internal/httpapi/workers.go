@@ -128,6 +128,36 @@ type reportRequest struct {
 	// 上报即入账一条 `kind=shadow_spec` 证据；影子对照收单按 baseline.run_id 读它
 	// 搬运指纹。缺省 = 该内核不产锁档（非回测内核），不影响完成结论。
 	ShadowSpec json.RawMessage `json:"shadow_spec,omitempty"`
+	// MetricsBasis 是结果口径版本（ODR-078 D2）：core 的 metrics 包按初始资金
+	// 是否缺省给出（init_capital_v2 / first_equity_fallback_v1）。它与锁档同路
+	// 入账——作为 shadow_spec 载荷的附加键，读面无需第二条证据。
+	// 缺省 = 未评估（非回测内核），**不**可当默认口径。
+	MetricsBasis string `json:"metrics_basis,omitempty"`
+}
+
+// attachMetricsBasis 把口径版本并入 shadow_spec 载荷（ODR-078 D2）。
+//
+// 只做搬运与形状校验，不推导口径：值由 core 按「初始资金是否缺省」给出。
+// 没有锁档的 run（非回测内核）不带该键，读面据「缺键」显示未评估。
+func attachMetricsBasis(raw json.RawMessage, basis string) (json.RawMessage, error) {
+	basis = strings.TrimSpace(basis)
+	if basis == "" {
+		return raw, nil
+	}
+	if !queue.IsResultBasis(basis) {
+		return nil, fmt.Errorf("metrics_basis %q is not a registered basis (want %q or %q)",
+			basis, queue.ResultBasisInitCapital, queue.ResultBasisFirstEquity)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("shadow_spec must be a JSON object: %v", err)
+	}
+	encoded, err := json.Marshal(basis)
+	if err != nil {
+		return nil, err
+	}
+	obj["metrics_basis"] = encoded
+	return json.Marshal(obj)
 }
 
 // registerWorker 见 docs/api-schema.md §1「算力」：重复注册幂等。
@@ -336,8 +366,13 @@ func (s *Server) reportResult(w http.ResponseWriter, r *http.Request) {
 		// 之后的影子收单查无凭据。证据写失败就整次上报失败（worker 会重试，
 		// 幂等键保证不追加第二行）。
 		if len(bytes.TrimSpace(req.ShadowSpec)) > 0 {
+			payload, err := attachMetricsBasis(req.ShadowSpec, req.MetricsBasis)
+			if err != nil {
+				writeInvalidParams(w, err)
+				return
+			}
 			if _, _, err := queue.RecordReportEvidence(r.Context(), s.evidence, runID,
-				queue.EvidenceKindShadowSpec, req.ShadowSpec); err != nil {
+				queue.EvidenceKindShadowSpec, payload); err != nil {
 				writeError(w, err)
 				return
 			}

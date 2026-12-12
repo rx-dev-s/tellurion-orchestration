@@ -503,7 +503,7 @@ func TestReport_ShadowSpecEvidence(t *testing.T) {
 		id := submitJob(t, s, "shadow-spec-1", runSpecA)
 		claim(t, s, "w1")
 
-		body := `{"worker_id":"w1","status":"completed","result_status":"completed","result_uri":"backtest://x","shadow_spec":` + validSpec + `}`
+		body := `{"worker_id":"w1","status":"completed","result_status":"completed","result_uri":"backtest://x","metrics_basis":"init_capital_v2","shadow_spec":` + validSpec + `}`
 		code, resp := do(t, s, "POST", "/api/runs/jobs/"+id+"/result", body)
 		if code != 200 {
 			t.Fatalf("report: %d %s", code, resp)
@@ -514,6 +514,10 @@ func TestReport_ShadowSpecEvidence(t *testing.T) {
 		}
 		if len(rows) != 1 || rows[0].Kind != queue.EvidenceKindShadowSpec {
 			t.Fatalf("evidence = %+v, want one kind=shadow_spec row", rows)
+		}
+		// ODR-078 D2：口径版本作为载荷附加键入账，读面不用第二条证据。
+		if !strings.Contains(string(rows[0].Payload), `"metrics_basis":"init_capital_v2"`) {
+			t.Fatalf("payload missing metrics_basis: %s", rows[0].Payload)
 		}
 
 		// worker 重试同一上报：终态 + 同载荷幂等，证据只该有一条。
@@ -526,6 +530,23 @@ func TestReport_ShadowSpecEvidence(t *testing.T) {
 		}
 		if len(rows) != 1 {
 			t.Fatalf("evidence rows = %d, want 1（重放不得重复留证）", len(rows))
+		}
+	})
+
+	t.Run("未登记口径版本 400 且不入账", func(t *testing.T) {
+		s, ev, _ := newServer(t)
+		id := submitJob(t, s, "shadow-spec-basis", runSpecA)
+		claim(t, s, "w1")
+
+		body := `{"worker_id":"w1","status":"completed","result_status":"completed","result_uri":"backtest://x","metrics_basis":"made_up_v9","shadow_spec":` + validSpec + `}`
+		doWant(t, s, "POST", "/api/runs/jobs/"+id+"/result", body, 400, "invalid_params")
+
+		rows, err := ev.ListEvidence(t.Context(), id)
+		if err != nil {
+			t.Fatalf("list evidence: %v", err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("evidence = %+v, want none（未登记口径版本不得入账）", rows)
 		}
 	})
 

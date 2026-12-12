@@ -67,6 +67,11 @@ const (
 	// 调用方自称「口径相同」）。证据账本归编排侧（ADR-045 D8），收单因此不需要
 	// 引 core 的依赖。
 	EvidenceKindShadowSpec EvidenceKind = "shadow_spec"
+	// 结果口径版本（ODR-078 D2）：随 `kind=shadow_spec` 载荷的 `metrics_basis`
+	// 附加键入账。取值与 core `pkg/backtest/metrics` 的标签一一对应；两仓各自
+	// 声明是刻意的（该键不属于 contracts 冻结面），改值必须两仓同改 + ODR。
+	ResultBasisInitCapital = "init_capital_v2"
+	ResultBasisFirstEquity = "first_equity_fallback_v1"
 	// EvidenceKindOOS 是样本外结论证据（I-V24 / I-V43.P1 的上游，B1）：
 	// 报告坐标与内容指纹 + 完成标志 + 通过标志 + 折数 + 隔离带与窗口参数。
 	//
@@ -514,7 +519,26 @@ func validateShadowSpecPayload(obj map[string]json.RawMessage) error {
 		return fmt.Errorf("%w: shadow_spec.turnover.state 必须显式声明 %q 或 %q，得到 %q",
 			ErrInvalidInput, shadow.TurnoverAttached, shadow.TurnoverNotAttached, string(spec.Turnover.State))
 	}
+	// ODR-078 D2：`metrics_basis` 是可选的附加键（不属于 contracts 冻结面）。
+	// 一旦出现就必须是已登记取值——「写了个看不懂的版本号」比不写更糟。
+	if raw, ok := obj["metrics_basis"]; ok {
+		var basis string
+		if err := json.Unmarshal(raw, &basis); err != nil || !IsResultBasis(basis) {
+			return fmt.Errorf("%w: shadow_spec.metrics_basis 未登记的取值 %s（want %q or %q）",
+				ErrInvalidInput, string(raw), ResultBasisInitCapital, ResultBasisFirstEquity)
+		}
+	}
 	return nil
+}
+
+// IsResultBasis 判断口径版本标签是否属于已登记枚举（ODR-078 D2）。
+func IsResultBasis(v string) bool {
+	switch v {
+	case ResultBasisInitCapital, ResultBasisFirstEquity:
+		return true
+	default:
+		return false
+	}
 }
 
 // validateShadowComparisonPayload 钉住影子对照的**结论**（B1，2026-12-01；B2 起形状在 contracts）。

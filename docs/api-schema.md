@@ -276,10 +276,11 @@ verified-by: `ORCH-V3-M3B-MONITOR-SCHEDULE`（2026-12-08：新增 §15 —— �
 // → 200 {"job": null}   无活（不是 404）
 
 // POST /api/runs/jobs/{id}/result
-{"worker_id":"…","status":"completed","result_status":"completed|invalid","result_uri":"backtest:…","shadow_spec":{…}}
+{"worker_id":"…","status":"completed","result_status":"completed|invalid","result_uri":"backtest:…","metrics_basis":"init_capital_v2","shadow_spec":{…}}
 {"worker_id":"…","status":"failed","result_status":"failed","error":"engine boom"}
 ```
 
+- **`metrics_basis`（ODR-078 D2，2026-12-13，可选键）**：结果口径版本，由 core 的 `pkg/backtest/metrics` 按「初始资金是否缺省」给出——`init_capital_v2`（默认，分母 = 初始资金）或 `first_equity_fallback_v1`（`initial_capital <= 0` 时回退首个权益点）。它作为 `shadow_spec` 载荷的附加键 `metrics_basis` 入账（同一份 `kind=shadow_spec` 证据，不新增 kind、不改 `run_artifacts`），读面据「缺键」显示**未评估**。未登记取值 ⇒ 400 `invalid_params` 且不入账；缺省 = 非回测内核。
 - **`shadow_spec`（V-25.P2，2026-12-01，加字段 = MINOR）**：core worker 在 run 启动时用**实际生效值**锁出的五项口径（`tellurion-contracts/shadow.Spec`：时间窗 / 标的池 / 成本 / 撮合 / 换手 + 指纹）。合格即落一条 `kind=shadow_spec` 证据（同 kind 同载荷幂等，worker 重试不追加）；不合格（缺项、未表态、`not_attached` 还带 cap、`attached` 无正有限 cap）⇒ 400 `invalid_params` 且**不写终态**。缺省 = 该内核不产锁档（非回测内核），不影响完成结论。
 
 - **`kernels` 空数组归一成 NULL**：空数组在 PG 的 `= ANY('{}')` 里是「什么都不能干」，而「未声明能力」的语义是**不过滤**。空名字（`""`）→ 400 `invalid_params`。
