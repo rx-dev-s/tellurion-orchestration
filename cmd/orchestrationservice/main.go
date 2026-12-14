@@ -41,6 +41,7 @@ import (
 
 	"github.com/ruoxizhnya/tellurion-kit/auth"
 	kithttp "github.com/ruoxizhnya/tellurion-kit/auth/httpadapter"
+	kitotel "github.com/ruoxizhnya/tellurion-kit/otel"
 
 	"tellurion-orchestration/internal/corelock"
 	"tellurion-orchestration/internal/coreskill"
@@ -197,6 +198,14 @@ func run() error {
 			"五维监控 tick 间隔（<=0 取 1m；去重靠 (definition_hash, period) 幂等键，不靠 tick 频率）")
 	)
 	flag.Parse()
+
+	// ADR-054 D5：追踪初始化。没有 OTEL_EXPORTER_OTLP_ENDPOINT 时是 no-op
+	// （不导出但装 propagator，traceparent 在这一跳不断）；失败只降级为无追踪。
+	shutdownTracing, traceErr := kitotel.Init(context.Background(), kitotel.ConfigFromEnv("orchestration-service"))
+	if traceErr != nil {
+		log.Printf("orchestrationservice: tracing disabled (init failed): %v", traceErr)
+	}
+	defer func() { _ = shutdownTracing(context.Background()) }()
 
 	// 「显式声明」= 部署者主动写下 AUTH_INSECURE_EXPOSURE=loopback-published，或显式把
 	// AUTH_ALLOW_INSECURE / -allow-insecure 置为 true。默认值（未设置）**不算**声明。
@@ -679,6 +688,8 @@ type readiness interface {
 //
 // 两者都在鉴权之外：部署面必须无凭证可用。抽成函数是为了能测「探针确实
 // 注册了、且 readyz 的判定真的接上了」——这不是靠读代码能断言的事实。
+//
+// ADR-054 D5：追踪包在最外层 —— 探针与被鉴权 503 拒掉的请求同样有 span。
 func newMux(api http.Handler, ready readiness) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", api)
@@ -701,7 +712,7 @@ func newMux(api http.Handler, ready readiness) http.Handler {
 		}
 		writeProbe(w, http.StatusOK, map[string]string{"status": "ready", "store": "postgres"})
 	})
-	return mux
+	return kitotel.Handler("orchestration-service")(mux)
 }
 
 func writeProbe(w http.ResponseWriter, code int, body map[string]string) {
