@@ -47,6 +47,11 @@ var orchestrationPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"POST /api/runs/jobs/{id}/cancel-ack":   {Roles: []string{"service"}},
 	// P1c：相关性证据的生产端点（证据读面走 GET /api/runs/{rest...}）。
 	"POST /api/runs/jobs/{id}/correlation-evidence": {Roles: []string{"service"}},
+	// B1（I-V43.P5 / ADR 0007）：报告类证据的两个写入口。生产者 = analytics 的影子
+	// 对照报告持有方与 core 的 walkforward 持有方；消费方 = 本仓的晋级门禁与 core 的
+	// 阶段读取。漏登记 ⇒ 闸 fail-closed 403，证据永远写不进账本（core 只能读到 absent）。
+	"POST /api/runs/jobs/{id}/shadow-comparison": {Roles: []string{"service"}},
+	"POST /api/runs/jobs/{id}/oos-evidence":      {Roles: []string{"service"}},
 	// V3 M0-01：协议主账（登记 / 读回 / replay / trial 计数）；全部 service 角色。
 	"POST /api/research/specs":                           {Roles: []string{"service"}},
 	"GET /api/research/specs/{id}/{version}":             {Roles: []string{"service"}},
@@ -55,6 +60,9 @@ var orchestrationPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"POST /api/research/protocols/{id}/{version}/replay": {Roles: []string{"service"}},
 	"GET /api/research/protocols/{id}/{version}/trials":  {Roles: []string{"service"}},
 	"GET /api/research/trials/{trial_id}":                {Roles: []string{"service"}},
+	// C3（V3 M0-01）：OOS 证据的**生产者**端点（无入参，坐标取自父作业的锁 + core
+	// 的指标读面）。漏登记时它与 B1 的两条写入口一样恒 403。
+	"POST /api/research/trials/{trial_id}/oos-evidence": {Roles: []string{"service"}},
 	// V3 M2 T2：三类策略级报告证据写入口 + EvidenceBundle 读面。全部 service 角色
 	// （生产者 = analytics 读面服务 / e2e 采集腿；消费者 = 迁移门禁与读面）。
 	"POST /api/runs/jobs/{id}/batch-event-diff":      {Roles: []string{"service"}},

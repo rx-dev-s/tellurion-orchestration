@@ -10,8 +10,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
+
+	"github.com/ruoxizhnya/tellurion-kit/auth"
 
 	"tellurion-orchestration/internal/queue"
 )
@@ -105,5 +108,34 @@ func TestReportEvidenceEndpoints(t *testing.T) {
 	}
 	if !kinds[queue.EvidenceKindShadowComparison] || !kinds[queue.EvidenceKindOOS] {
 		t.Fatalf("读回缺证据种类：%+v（body %s）", kinds, body)
+	}
+}
+
+// TestReportEvidenceEndpointsRequireServiceRole（2026-12-15）· B1 的两条写入口也
+// 必须过全量 R5 闸（策略表登记 service 角色）。
+//
+// 策略表漏登记时闸恒 fail-closed 403：生产（有 JWT_SECRET）下任何生产者都写不进
+// 报告类证据，core 的消费侧只能永远读到 `absent` —— 「证据链」断在落库这一步，
+// 而不是断在消费端。
+func TestReportEvidenceEndpointsRequireServiceRole(t *testing.T) {
+	tokens := auth.NewTokenService(auth.Config{JWTSecret: []byte("b1-orch-secret")})
+	m := queue.NewMemory(queue.MemoryOptions{Now: func() time.Time { return baseTime }})
+	s := New(m, WithEvidence(queue.NewMemoryEvidence(m)), WithAuthorizer(NewAuthorizer(tokens)))
+	service := mustServiceToken(t, tokens)
+	viewer := mustToken(t, tokens, "viewer")
+	runID := submitJobAs(t, s, service, "b1-report-auth", runSpecA)
+
+	for _, tc := range []struct{ name, path, body string }{
+		{"shadow-comparison", "/api/runs/jobs/" + runID + "/shadow-comparison", shadowComparisonBody(true)},
+		{"oos-evidence", "/api/runs/jobs/" + runID + "/oos-evidence", oosBody(true)},
+	} {
+		code, body := doAuth(t, s, http.MethodPost, tc.path, tc.body, "")
+		wantCode(t, code, body, http.StatusUnauthorized, "unauthenticated")
+		code, body = doAuth(t, s, http.MethodPost, tc.path, tc.body, viewer)
+		wantCode(t, code, body, http.StatusForbidden, "forbidden")
+		code, body = doAuth(t, s, http.MethodPost, tc.path, tc.body, service)
+		if code != http.StatusCreated {
+			t.Fatalf("%s: service 写 = %d, want 201 (body %s)", tc.name, code, body)
+		}
 	}
 }

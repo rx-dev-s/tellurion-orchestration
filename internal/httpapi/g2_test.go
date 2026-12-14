@@ -191,6 +191,9 @@ func TestPolicyCoversAllRoutesAsService(t *testing.T) {
 		{http.MethodPost, "/api/runs/replays", "POST /api/runs/replays"},
 		{http.MethodPost, "/api/runs/jobs/x/artifacts", "POST /api/runs/jobs/{id}/artifacts"},
 		{http.MethodPost, "/api/runs/jobs/x/correlation-evidence", "POST /api/runs/jobs/{id}/correlation-evidence"},
+		// B1：报告类证据的两个写入口（漏登记 ⇒ 生产全闸 403，证据写不进账本）。
+		{http.MethodPost, "/api/runs/jobs/x/shadow-comparison", "POST /api/runs/jobs/{id}/shadow-comparison"},
+		{http.MethodPost, "/api/runs/jobs/x/oos-evidence", "POST /api/runs/jobs/{id}/oos-evidence"},
 		{http.MethodGet, "/api/runs/workers", "GET /api/runs/workers"},
 		{http.MethodPost, "/api/runs/workers", "POST /api/runs/workers"},
 		{http.MethodPost, "/api/runs/workers/x/heartbeat", "POST /api/runs/workers/{id}/heartbeat"},
@@ -207,6 +210,8 @@ func TestPolicyCoversAllRoutesAsService(t *testing.T) {
 		{http.MethodPost, "/api/research/protocols/x/v1/replay", "POST /api/research/protocols/{id}/{version}/replay"},
 		{http.MethodGet, "/api/research/protocols/x/v1/trials", "GET /api/research/protocols/{id}/{version}/trials"},
 		{http.MethodGet, "/api/research/trials/x", "GET /api/research/trials/{trial_id}"},
+		// C3：OOS 证据的生产者端点（装配生产者才注册；本普查只为对拍门禁）。
+		{http.MethodPost, "/api/research/trials/x/oos-evidence", "POST /api/research/trials/{trial_id}/oos-evidence"},
 		// V3 M2 T2：三类策略级报告证据 + EvidenceBundle 读面。
 		{http.MethodPost, "/api/runs/jobs/x/batch-event-diff", "POST /api/runs/jobs/{id}/batch-event-diff"},
 		{http.MethodPost, "/api/runs/jobs/x/investment-validation", "POST /api/runs/jobs/{id}/investment-validation"},
@@ -256,6 +261,8 @@ func TestPolicyCoversAllRoutesAsService(t *testing.T) {
 		WithEvidence(queue.NewMemoryEvidence(m, queue.MemoryOptions{Now: clock})),
 		WithSkillJobs(queue.NewMemorySkills(queue.MemoryOptions{Now: clock})),
 		WithResearch(research.NewMemoryStore(), nil, nil),
+		// C3 的生产者端点只在装配生产者时注册：普查装配一个桩，只为对拍门禁。
+		WithResearchOOS(&oosProducerStub{}),
 		WithPromotionLedger(promotion.NewMemoryStore(promotion.MemoryOptions{Now: clock})),
 		WithForwardPaper(forwardpaper.NewMemoryStore(), nil),
 		WithDualRun(dualrun.NewMemoryStore()),
