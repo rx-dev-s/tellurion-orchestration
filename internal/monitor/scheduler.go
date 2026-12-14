@@ -110,11 +110,6 @@ type MonitorSchedule struct {
 	Enabled bool `json:"enabled"`
 }
 
-// interval 返回 tick 窗口长度（默认 1 天；<=0 视为配置错误，由 Validate 拒）。
-func (s MonitorSchedule) interval() time.Duration {
-	return time.Duration(s.IntervalSeconds) * time.Second
-}
-
 // Validate 在装配期校验配置。
 func (s MonitorSchedule) Validate() error {
 	if strings.TrimSpace(s.Name) == "" {
