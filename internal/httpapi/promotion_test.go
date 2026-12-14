@@ -104,16 +104,20 @@ func TestPromotionReviewEndpoint(t *testing.T) {
 		t.Fatalf("separation = %d %s", code, errorCodeOf(t, resp))
 	}
 	// 有限期例外放行（201），过期例外仍拒。
-	excepted := promoAttestation(t, rv.ChainTechnical, "bob", rv.RoleReviewer, rv.DecisionRejected,
-		`{"reason":"单人时段临时兼任","expires_at":"2026-12-14T00:00:00Z"}`)
-	_ = excepted
+	//
+	// 例外是否过期由服务层按**真实时钟**判：httpapi 装配 promotion.New 时不注入
+	// 时钟（见 api.go），这里注入的 clock 只决定账本行的 created_at。所以例外时刻
+	// 必须相对「现在」取——写死日历日会在该日之后把「未过期」翻成过期。
+	now := time.Now().UTC()
+	validUntil := now.Add(24 * time.Hour).Format(time.RFC3339)
+	expiredAt := now.Add(-24 * time.Hour).Format(time.RFC3339)
 	// bob 无既有身份：先给一个制造冲突，再带例外放行。
 	first := promoAttestation(t, rv.ChainTechnical, "bob", rv.RoleReviewer, rv.DecisionRejected, "")
 	if code, resp := do(t, s, "POST", "/api/promotions/reviews", first); code != http.StatusCreated {
 		t.Fatalf("bob 首写 = %d (body %s)", code, resp)
 	}
-	excepted = promoAttestation(t, rv.ChainInvestment, "bob", rv.RoleApprover, rv.DecisionApproved,
-		`{"reason":"单人时段临时兼任","expires_at":"2026-12-14T00:00:00Z"}`)
+	excepted := promoAttestation(t, rv.ChainInvestment, "bob", rv.RoleApprover, rv.DecisionApproved,
+		`{"reason":"单人时段临时兼任","expires_at":"`+validUntil+`"}`)
 	code, resp = do(t, s, "POST", "/api/promotions/reviews", excepted)
 	if code != http.StatusCreated {
 		t.Fatalf("有限期例外 = %d (body %s)", code, resp)
@@ -123,7 +127,7 @@ func TestPromotionReviewEndpoint(t *testing.T) {
 		t.Fatalf("carol 首写 = %d (body %s)", code, resp)
 	}
 	expiredApprove := promoAttestation(t, rv.ChainInvestment, "carol", rv.RoleApprover, rv.DecisionApproved,
-		`{"reason":"过期例外","expires_at":"2026-12-01T00:00:00Z"}`)
+		`{"reason":"过期例外","expires_at":"`+expiredAt+`"}`)
 	code, resp = do(t, s, "POST", "/api/promotions/reviews", expiredApprove)
 	if code != http.StatusConflict || errorCodeOf(t, resp) != "role_separation_violation" {
 		t.Fatalf("过期例外 = %d %s", code, errorCodeOf(t, resp))

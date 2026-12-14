@@ -10,6 +10,7 @@
 | `ORCH-V2-P1D-GRID-BUDGET` | 网格搜索预算硬闸 + 结果复用（`I-V24.P6`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/plan -run TestPlateauBudget -v`；[ADR 0003](../adr/0003-grid-budget-and-result-reuse.md) |
 | `ORCH-V2-P2B-SHADOW-JOB` | 影子任务的车道隔离 + 证据（`I-V25.P4`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/queue -run TestShadowJob -v`；[ADR 0004](../adr/0004-shadow-lane-isolation.md) |
 | `ORCH-V2-P2D-SKILL-EXEC` | 技能宿主执行（`I-V40.P3`：独立车道 + 锁定参数原字节 + 证据合并 + 调度触发） | 2026-12-04（第一切片 2026-12-01） | 见下表「收口记录」 | `go test ./internal/queue -run 'TestSkillExecution\|TestSkillHostWritesMergedEvidence\|TestSkillScheduler' -v`；[ADR 0005](../adr/0005-skill-host-execution.md) |
+| `ORCH-TEST-PROMOTION-REVIEW-RED` | `TestPromotionReviewEndpoint` 既有红（有限期例外的到期判定 vs 用例死写日期） | 2026-12-15 | `4a17e60`（测试腿） | `go test ./internal/httpapi -run TestPromotion -count=1 -v`；全量 `go test ./... -count=1 -coverprofile`（total 56.9% ≥ 门 51%） |
 
 ---
 
@@ -136,3 +137,28 @@
   - `internal/queue/skilljob_memory.go` 的 `RetrySkill` 耗尽分支改成 `if false && row.Attempts >= row.MaxAttempts`（模拟「重试到预算也不落 failed」）⇒ `TestSkillExecution/attempts_exhausted_fails_and_alarms` 红：`status/failure_kind = pending/, want failed/attempts_exhausted`；还原后同命令 `ok`。
   - `internal/queue/skilljob.go` 的 `RunOnce` 把耗尽告警改成 `return true, nil`（模拟「耗尽不告警」）⇒ 同一子用例红：`alarm events = 0, want 1`；还原后同命令 `ok`。
 - **④ 台账处置**：活跃层 `docs/TASKS.md` 只留「自 `ORCH-V2-P2D-SKILL-EXEC` 拆出的后续另立单」三条（事件触发 ⏸ 重开条件 / `I-V43.P2` / core 同步腿幂等落库）；`docs/ARCHITECTURE.md` §10 的「`E-V40-3` 宿主腿当前 ⏸」改为已落。
+
+---
+
+## 2026-12-15 收口
+
+#### ORCH-TEST-PROMOTION-REVIEW-RED ✅ 2026-12-15
+
+> **原文（2026-12-14 登记既有红）**
+>
+> **现象**：`go test ./internal/httpapi -run TestPromotionReviewEndpoint -count=1` 在 `main` 的 `a28f64f` 上就红（`promotion_test.go:119`：有限期例外场景拿到 409 `role_separation_violation`，用例期望放行）。**不是**（ADR-054 D5 追踪接线）引入的：同一用例在未改动的 HEAD 副本里以同样报文失败。
+> **影响**：本仓全量 `go test ./...` 因此为红；`gofmt` / `go build` / `go vet` 与其余用例不受影响。
+> **下一步**：定位 `role separation` 的「有限期例外」判定（`internal/httpapi/promotion_test.go` 用例与对应服务端校验），判断是校验漏读 `reason`+`expires_at`，还是用例的载荷已经和实现漂移；修完后把本条移入归档。
+
+> **收口记录（2026-12-15，测试腿 commit `4a17e60`）**
+>
+> - **判定**：用例期望过期，**不是实现漂移**（实现与契约一致，未改生产代码）。
+> - **根因**：`TestPromotionReviewEndpoint` 的例外到期时刻是死日历日（未过期 `2026-12-14` / 过期 `2026-12-01`），按写用例当天（2026-12-07）的墙上时钟挑的；而到期判定在服务层走真实时钟——`internal/httpapi/api.go` 装配 `promotion.New` 时未注入 `Deps.Now`，`nil ⇒ time.Now`（`internal/promotion/service.go` 的 `New`）；用例注入的 `clock`（`baseTime = 2026-10-23`）只落账本 store 的 `created_at`，管不到 `RoleException.valid` 的 `now.Before(expires)`。到 2026-12-15，`2026-12-14` 已成过去 ⇒ 未过期场景被打成 409。
+> - **为什么不修实现**：`RoleException.valid`（reason 非空 + `expires_at` 可解析 + 未到期）与 `internal/promotion/errors.go`、契约注释同口径；`internal/promotion` 的 `TestRoleSeparationExceptionLimitedWindow` 用注入的固定钟（`baseTime = 2026-12-07`）把「未过期放行 + 留痕」与「过期即拒」两向都钉住且一直绿。生产语义「过期即拒」是对的，HTTP 腿缺的只是确定性的例外时刻。
+> - **原期望错在哪**：隐含「注入的 fake clock 也管到期判定」，但装配没有把时钟传给 `promotion.New`（也不该为此在本单扩一个服务端时钟 Option）；且死写日历日必然在到期日之后翻面。**新期望依据**：`now+24h` 必未过期（201）、`now-24h` 必已过期（409），语义不变、不再随日期腐烂。
+> - **改动**：仅 `internal/httpapi/promotion_test.go`（+10/−6）：两处例外时刻改为相对当前时间；同时删除修前「构造后 `_ = excepted` 丢弃」的死载荷（同一过期日期在文件里的第二份副本）。生产代码 / 契约 / 其他用例未动。
+> - **判据实跑**：`go test ./internal/httpapi -run TestPromotion -count=1 -v` → `TestPromotionReviewEndpoint` / `TestPromotionTransitionEndpoint` / `TestPromotionViewEndpoint` / `TestPromotionRoutesUnwired` 全 `PASS`，`ok 0.021s`；`gofmt -l .` 无输出；`go build ./...` 与 `go vet ./...` 均 EXIT=0；`go test ./... -count=1 -coverprofile=coverage.out` 全包 `ok`（无 FAIL），`go tool cover -func` 的 `total` = **56.9%** ≥ 覆盖率门 **51%**。
+> - **环境注记**：本机无 `ORCHESTRATION_TEST_DSN` ⇒ 64 条库侧用例 SKIP、`internal/pgstore` 仅 1.1%（CI 带 `postgres:16` service，真库 total 只会更高）；本机无 gcc/CGO ⇒ `-race` 腿未在本地执行。
+> - **破坏验证**（改完立即还原，工作树只留测试文件一处 diff）：把 `RoleException.valid` 的到期判定改成恒 `true` ⇒ `过期例外 = 201` 红（期望 409 `role_separation_violation`）；原始红（`now` 越过 `2026-12-14`）⇒ `有限期例外 = 409` 红。两侧判据都被咬住。
+> - **边界与后续**：不改 `internal/promotion` 的到期语义与装配——「clock 注入面是否该从 store 扩到 httpapi 服务」属另立单，本单不动；无表 / 接口 / 链路变更，故未改 `db-schema.md` / `api-schema.md` / `dataflow.md`。
+
