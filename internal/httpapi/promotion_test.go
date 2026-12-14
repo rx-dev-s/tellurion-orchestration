@@ -167,7 +167,8 @@ func TestPromotionTransitionEndpoint(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("回退 = %d (body %s)", code, resp)
 	}
-	code, _ = do(t, s, "POST", "/api/promotions/transitions",
+	// 再进只为把状态推回 research_ready（下一腿的前提）；返回值此处不参与断言。
+	_, _ = do(t, s, "POST", "/api/promotions/transitions",
 		promoTransitionBody(cp.StageDraft, cp.StageResearchReady, "alice", "再进"))
 	code, resp = do(t, s, "POST", "/api/promotions/transitions", strings.Replace(
 		promoTransitionBody(cp.StageResearchReady, cp.StageDraft, "alice", "x"),

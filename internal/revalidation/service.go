@@ -276,12 +276,7 @@ func (s *Service) List(ctx context.Context, definitionHash string) (ListResult, 
 	}
 	reads := make([]TriggerRead, 0, len(stored))
 	for _, item := range stored {
-		reads = append(reads, TriggerRead{
-			EvidenceID:  item.EvidenceID,
-			CreatedAt:   item.CreatedAt,
-			PayloadHash: item.PayloadHash,
-			Trigger:     item.Trigger,
-		})
+		reads = append(reads, TriggerRead(item))
 	}
 	return ListResult{DefinitionHash: definition, Triggers: reads}, nil
 }
