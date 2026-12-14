@@ -140,7 +140,7 @@ verified-by: 2026-12-15 `ORCH-TEST-PROMOTION-REVIEW-RED` 收口 ✅（既有红�
 - **⑥ 边界**：预注册 / 计数 / 证据在本仓；制品与校准归 strategy；基线与实际指标归 core；扣费后增量报告归 analytics。
 
 
-#### 2026-12-06 V3.0 M0 研究协议主账（`ORCH-V3-M0-RESEARCH-LEDGER`）🔶
+#### 2026-12-06 V3.0 M0 研究协议主账（`ORCH-V3-M0-RESEARCH-LEDGER`）✅ 2026-12-15
 
 > 来源：`tellurion-docs:docs/design/v3-0-m0-implementation-design.md`（`f435309`，orchestration 行）。契约形状 `tellurion-contracts/research v0.25.1`。
 
@@ -164,11 +164,15 @@ verified-by: 2026-12-15 `ORCH-TEST-PROMOTION-REVIEW-RED` 收口 ✅（既有红�
   - `promotion_eligible` 由 `research.CheckPromotionEligibility` **现算** —— 这条判据此前只有单测、没有生产调用方，读面接上后与 409 `legacy_unfrozen` 同源；
   - 判定**不返回 error**：store 未实现坐标查询 / research service 未装配 / 账本读失败 / 协议读不回，一律保守落 `legacy` + 可区分的 `reason`（`research_ledger_unconfigured` / `research_ledger_unreachable` / `research_protocol_unreachable`），**旧读面仍 200**；如实边界：账本不可达期间 research 对象会被误标成 legacy（保守方向，不反向洗白）；
   - 判据：`go test ./internal/research -run TestRegistration`、`go test ./internal/httpapi -run TestRegistration`、`ORCHESTRATION_TEST_DSN=… go test ./internal/pgstore -run TestPGResearchTrialsByCoordinates`（真库腿）；字段 / reason 词表 / 三条硬纪律见 `api-schema.md` §10，流向与失败表见 `dataflow.md` §10。
-- **剩余（另立单 / 联调）**：③ agent 侧 `ResearchContext` 消费（他仓）。
-- **2026-12-15 剩余项分拣（本仓无剩余可落地项）**：
-  - ③ 归 `tellurion-agent`：`ResearchContext` 由 agent 写进其 experiment `params`（契约 `tellurion-contracts/research` 的坐标语义），按跨仓约束 agent 只经 core 前门、不直连本仓。本仓读面已齐，无需改动——`GET /api/research/protocols/{id}/{version}` 回 `registration_mode` / `evidence_eligibility`，`GET /api/research/trials/{trial_id}` 回 `protocol_ref` / `trial_id`，四字段足以组装坐标。
-  - 「报告类证据」的剩余项是 `ORCH-V2-V43-P5-REPORT-EVIDENCE` 的 B3（core `champion_stage_source` 消费 + core walkforward 产 OOS 证据），落点 `tellurion`，该单 ⏸ 未解除，本仓不代做；本仓 B1 三条写入口的落库面缺口已于 2026-12-15 补齐（`internal/httpapi/policy.go` 的 `service` 角色 + 路由普查 + `api-schema.md` §6 的 59 条）。
-  - 判据实跑（2026-12-15，无 `ORCHESTRATION_TEST_DSN`）：`go build ./...` / `go vet ./...` / `gofmt -l .` 空 / `go test ./internal/research ./internal/httpapi ./internal/queue ./internal/pgstore -count=1` 全绿；`internal/pgstore` 真库腿 62 条按设计 SKIP（未验证，非假绿）。
+- **收口（2026-12-15，跨仓核对后；前一版分拣把 ③ 记为「剩余」与 agent 台账不符，此处更正）**：原「剩余 ③」**已由 `tellurion-agent` 完成**，本单无剩余可落地项。
+  - 条目原文与状态：agent `docs/TASKS.md` 的 `AGENT-V3-M0-PROTOCOL-CONSUME`（L69）与 `AGENT-V3-M0-RESEARCH-CONTEXT-CONSUME`（L82）均 **✅ 2026-12-07**；后者来源行逐字写着「orchestration `docs/TASKS.md` 的 M0 剩余 ③」。
+  - commit（agent 仓，2026-12-07 前后尚无 PR 流程，直接落 main，证据在 `tellurion-agent:reports/v2/M0-01/mutation.log`）：`fce5b91`（protocol_ref 冻结重放 + `research_context` + legacy 标记）、`ec9aeab`（切 contracts v0.25.1，消费侧改用契约类型）、`a203944`（C2 真栈 8 场景联调）、`603c10e`（ResearchContext 读回消费 + agent→core 回测腿真跑通）；合入 `ca93dbc`。
+  - 代码落点（已逐条核对）：`pkg/ai/pipeline/pipeline.go` 把 `ExperimentContext.ResearchContext` 写进 `params["research_context"]`（序列化/写回失败即判该次尝试失败并记 `params.degraded.research_context=failed`）；`pkg/ai/research/consume.go` 的 `Consume` 用契约 `ParseResearchContext` 严格解码 + `Validate` 判 `present` / `legacy_unfrozen` / `invalid` 三态；读面 `GET /api/explore/runs/{runID}/research-contexts`（未装配 / 读库失败 503 `research_context_unavailable`）。
+  - 真实测试（本机克隆 agent 仓实跑全绿）：`go test ./pkg/ai/pipeline -run 'TestExecute_WritesResearchContextInParams|TestExecute_ResearchContext' -count=1 -v`（3 条 PASS，含「params 键集合精确」与「写回失败可见」）、`go test ./pkg/ai/research -run TestConsume -count=1`、`go test ./cmd/ai -run 'TestResearchContexts|TestExploreProtocol' -count=1`。
+  - **本仓读面不需要改**：agent 的 `ResearchClient.GetProtocol` 直接消费本仓 `GET /api/research/protocols/{id}/{version}` 的 `{protocol_id, version, content_hash, canonical, registration_mode, evidence_eligibility, frozen_at}` 七个字段（canonical 原样取回、交契约 `ParseResearchProtocol` 复算 hash），与 `researchProtocolView` 逐字段对得上。
+  - 交叉复核 agent C2 记录的 purge>0 切窗分歧：当前本仓**不复现**——`internal/plan/walkforward.go` 已是「purge 裁训练段尾 + embargo 在测试段前」的两段口径，`TestWindowParityWithCore` 用 `testdata/window_parity.json` 钉住，且 2026-12-07 C3 真跑（purge 2 + embargo 2）通过窗锁校验。
+- **唯一未收口边界（不属本单）**：「报告类证据」剩余项是 `ORCH-V2-V43-P5-REPORT-EVIDENCE` 的 B3（core `champion_stage_source` 消费 + core walkforward 产 OOS 证据），落点 `tellurion`，该单 ⏸ 未解除；本仓 B1 三条写入口的落库面缺口已于 2026-12-15 补齐（`internal/httpapi/policy.go` 的 `service` 角色 + 路由普查 + `api-schema.md` §6 的 59 条）。
+- **2026-12-15 判据实跑（无 `ORCHESTRATION_TEST_DSN`）**：`go build ./...` / `go vet ./...` / `gofmt -l .` 空 / `go test ./internal/research ./internal/httpapi ./internal/queue ./internal/pgstore -count=1` 全绿；`internal/pgstore` 真库腿 62 条按设计 SKIP（**未验证真库**，本机无 PG）。
 - **已知缺口（2026-12-07 实测，归属 core / C4）**：协议冻结的 `commission_rate` / `slippage_rate` / `seed` 在下发时被 core worker 的 `specEnvelope`（`tellurion:internal/orchestrationworker/spec.go`）**静默丢弃**——该信封没有这三个字段，`json.Unmarshal` 忽略未知键。引擎实际成本来自部署配置（`config/analysis-service.yaml` 的 `backtest.commission_rate=0.0003` + contracts `fees.DefaultSlippageRate=0.001`）。C3 本次真跑数值恰好等于冻结值，但**靠部署配置巧合，协议并未强制**。重开条件：core 侧接住这三个字段（或编排下发 `kind=shadow_spec` 证据复核实际生效值）。本仓**不代做**、不 mock。 — **2026-12-09 已补齐（core `I-V40.P3` 执行期核对）**：core worker 的 `specEnvelope` 现解析 `commission_rate/slippage_rate/seed`（`CaliberFromSpec`），执行前用引擎实际读口 `EffectiveCostCaliber/EffectiveSeed` 比对——成本声明了且不等 ⇒ **拒跑**（`locked_params_drift`，写 failed 行、不落正常产物）；成本相等 ⇒ 结果面写 `locked_params_verification=verified`；`seed` 声明但引擎不同（引擎无随机路径，seed 只进 provenance/hash）⇒ 如实 `unverifiable`（不冒充 verified）。协议成本不再靠部署配置巧合。判据：`go test ./internal/orchestrationworker -run TestExecute_ -v`（3 条本缺口用例，含独立 worktree 破坏验证：关掉核对则 drift 用例红）。
 - **明确不做**：M1 `StrategyDefinition` / `PortfolioPolicy`、M2 双重复核 / 自动晋级、组件化事件触发。
 #### 2026-11-30 v2.0 门禁任务单（已收口）
