@@ -36,7 +36,6 @@ import (
 // 夹具身份：一律 64 / 32 位小写 hex；时间一律 UTC Z。
 var (
 	e2eDef        = strings.Repeat("4", 64) // 被晋升的策略定义身份
-	e2eForeignDef = strings.Repeat("5", 64) // 别人的定义（负例）
 	e2eProto      = strings.Repeat("3", 64) // 冻结协议内容指纹
 	e2eReportHash = strings.Repeat("c", 64) // 报告内容指纹
 	e2eEvidenceID = strings.Repeat("a", 32) // 复核依据的 bundle 身份占位
