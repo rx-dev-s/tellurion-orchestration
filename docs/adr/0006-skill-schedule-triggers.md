@@ -21,3 +21,7 @@
   - 调度车道深度上限默认 1 意味着宿主长时间停摆时每个新窗口都会被跳过（日志可见）；恢复后只排恢复时刻的窗口，不追历史。
 - **挂起与重开条件（事件触发）**：门禁通过 / 外部事件触发技能**未实现**。重开条件：`tellurion-docs` 的 v2 设计给出①事件源与投递语义（谁发、至少一次还是至多一次）、②事件身份（用什么做去重键）、③与门禁结果的关系（哪类门禁结论触发哪类技能）。三者缺一，事件触发就只能靠猜——猜出来的去重窗口会在事件重投时重复建 run。
 - **判据**：`go test ./internal/queue -run "TestSkillScheduler"`（同一窗口三 tick 只入队一次、重启后仍不入队、窗口前进才新建、显式车道优先、车道满跳过、键冲突告警）；`go test ./internal/pgstore -run TestPGSkillScheduler`（真库跨实例去重 + 深度分开 + 领取顺序）；`go test ./internal/queue -run TestSkillHostEvidenceWriteFailureIsAlarmed`（证据写失败留告警）。破坏验证：把键从窗口改成时间戳 ⇒ 重复 tick 重复入队，用例必红。
+
+## 补记（2026-12-15）：事件触发的外部替代做法（**不改上面决策**）
+
+事件触发仍不实现（决策 1 与「挂起与重开条件」均不变）。已确认的口径是「本仓不自建事件源」：**事件侧由调用方在事件发生时带幂等键走既有 `POST /api/runs/skills` 显式提交**（`trigger_kind=explicit`、优先级 `0`，两维由提交面填），**幂等键责任在调用方**，本仓**不校验事件身份**；重复投递由 `run.skill_jobs.idempotency_key` 唯一索引收敛成同一行，同键不同载荷仍按 `ErrIdempotencyConflict`（409 `idempotency_conflict`）拒绝。因此上面「挂起与重开条件」那三件东西从「实现前置」降为「若日后要由本仓代管事件身份与触发映射」的前置；不给出就维持外部替代，台账该条按 ❌ 关闭（`docs/TASKS.md`）。
