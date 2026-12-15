@@ -27,7 +27,7 @@ verified-by: 2026-12-15 `ORCH-TEST-PROMOTION-REVIEW-RED` 收口 ✅（既有红�
 >
 > **判据（实跑，本机无 `ORCHESTRATION_TEST_DSN`）**：`go build ./...` / `go vet ./...` / `gofmt -l .`（空）/ `go test ./... -count=1` 全绿；覆盖率 `go tool cover -func` total **56.8% ≥ 门 51%**；`go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...` **0 finding**。新增 `TestSubmitWalkForwardDerivesChildrenFromCoreFolds`（children 日期逐字来自 core 折，与日历无关）；`TestWindowParityWithCore` 改写为「把权威折向量展开成 children，日期逐字节等于折边界」；`TestSubmitWalkForwardFailClosed/mismatch` 改为注入不自洽折集仍触发 `ErrWindowLockMismatch`；三态窗口 / 折数 / 幂等重放用例保持绿。**未跑 `-race`**：本机无 gcc（`-race requires cgo`），由 CI 覆盖。
 >
-> **commit / PR**：见本单远端记录（合入 `main` 后回填）。
+> **commit / PR**：[PR #7](https://github.com/rx-dev-s/tellurion-orchestration/pull/7)；实现 commit `abb6b1b`（合入 `main`）。
 >
 > **跨仓注记**：`internal/plan/testdata/window_parity.json` 的 `calendar` / `cases` / `folds` **保持与 core 侧副本一致**（未改任何折边界）；仅把本仓副本的 `note` 文案更新为「折向量/单一来源」。core 侧无需改动即可继续用其副本做切窗对拍。
 
