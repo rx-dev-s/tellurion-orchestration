@@ -466,3 +466,34 @@ Evaluate(req: artifact_hash, protocol_id+version, baseline_ref, definition_hash,
 | trial 行写失败（证据已在账） | 结论在账、计数没涨 | 错误原样上报（不吞、不补写第二条 attempt），靠重试或人工核对 |
 
 **不变量**：预注册 / 计数 / 证据三处全部复用既有主账（**不建第二本账、不建第二张证据表**）；计数只增不减（本仓没有任何减 / 归零 / 覆盖路径）；主体是策略定义（`run_id` 必须为空）；载荷走 contracts 严格解码，本仓不复刻阈值、不重算指标；同一 `eval_id` 重复提交被证据主键拒（错误可见，不静默幂等）。
+
+## 17. 盘前隔夜降级：盘前作业 → core 入口 → 证据 `premarket_job`（V32 P3，2026-12-16）
+
+`internal/queue.PreOpenScheduler`（`-preopen-enabled`，默认关闭）按交易日历在开盘前 `N` 分钟跑一次，
+把当日盘前结论写一行 `run.run_evidence`（`kind=premarket_job`，主体 `premarket_job:preopen:<trading_day>`）。
+
+```
+PreOpenScheduler.Tick（固定时点；tick 频率不决定去重）
+  ├─① 交易日：Calendar.TradingDays(今天, 今天+14) → 不早于今天的第一个交易日；日历失败 ⇒ 告警 + 失败（不猜日期）
+  ├─② 时点：now < 开盘−N ⇒ 不动作；到点后进入 ③
+  ├─③ 幂等：ListEvidenceBySubject(premarket_job, preopen:<day>) 非空 ⇒ 跳过（跨重启不重跑）
+  ├─④ 数据：Probe.MissingInputs(day)
+  │      空 ⇒ 结论 healthy（不调 core）
+  │      非空 / probe 失败 ⇒ ⑤
+  ├─⑤ 降级：POST core /api/risk/overnight_degrade（service token；job_kind=preopen / trading_day / missing_inputs）
+  │      200 ⇒ 结论 degraded（附 posture / cap_multiplier / threshold_set_version / post_max_position_weight）
+  │      不可达 / 4xx ⇒ 告警 + 结论 failed（不静默放行）
+  └─⑥ 落账：SaveEvidence(kind=premarket_job, subject_kind=premarket_job, subject_id=preopen:<day>)
+```
+
+| 失败点 | 症状 | 兜底 |
+|---|---|---|
+| 交易日历不可用 | 无法确定「哪个交易日」 | `SkillFailurePreopenCalendar` 告警 + 作业失败，**不猜日期** |
+| 已存在当日证据 | 重复 tick / 重启 | 幂等跳过，不重调 core、不写第二行 |
+| 缺数据 / 探针失败 | 数据不齐 | 调 core 入口落 `conservative_default`，结论 `degraded` |
+| core 入口不可用 | 判不了且降不了 | `SkillFailurePreopenDegrade` 告警 + 结论 `failed`（**不是 healthy**） |
+| 证据写失败 | 结论没落账 | `SkillFailurePreopenEvidence` 告警 + 上抛错误 |
+
+**不变量**：审计只写 `run.run_evidence` 一本账（`kind=premarket_job`，主体是盘前作业、`run_id` 为空）；
+幂等键 `(job_kind=preopen, trading_day)` 由证据存在性保证（跨重启成立）；不在本仓定义降级乘数 / 风控规则（归 core `pkg/risk`）；
+「没跑」不得记成 `healthy`（失败 / 缺输入一律 `failed` 或 `degraded`）。

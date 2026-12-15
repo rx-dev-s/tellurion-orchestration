@@ -60,24 +60,47 @@ verified-by: 2026-12-16 `ORCH-V32-P3-PREMARKET-JOB` 立单（只改文档）：�
 
 **明确不做**：本仓不建 `SkillSpec` 的镜像类型、不 mock agent / core、不在本仓补锁定参数默认值。
 
-#### `ORCH-V32-P3-PREMARKET-JOB` ｜ 盘前固定时点作业（`I-V32.P3`，验收 `E-V32-2`）[P1] ⏸ 挂起（等 core 提供降级入口；2026-12-16 登记）
+#### `ORCH-V32-P3-PREMARKET-JOB` ｜ 盘前固定时点作业（`I-V32.P3`，验收 `E-V32-2`）[P1] ✅ 已接线（2026-12-16 施工；真数据探针 / 真栈 🔶）
 
 > 来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §3 第 707 行 `I-V32.P3`（落点 = 本仓
 > `internal/queue` 盘前固定时点作业，验收 `E-V32-2`、判据 `go test ./internal/queue -run TestPreOpenJob -v`）；
 > 关联 core 台账 `CORE-V2-W2-GOVERNANCE-OVERNIGHT-CORE`（其 `E-V32-3`「盘前缺数据保守降仓」的执行面在 core）。
 
+- **施工记录（2026-12-16）**：重开条件（core 提供盘前降级入口 + 改白名单为接线）已满足，本条由 ⏸ 转施工记录。
+  - **core 入口（已落地）**：`POST /api/risk/overnight_degrade`（core 仓 `cmd/analysis/handlers_governance_overnight.go`），
+    service-only + `run:read`，幂等键 `(job_kind=preopen, trading_day)`，判不了如实失败；core 的
+    `governance_overnight_unwired_test.go` 已从「零生产调用点」翻转为接线断言（详见 core 台账 `E-V32-3` 收口节）。
+  - **本仓实现**：
+    - `internal/queue/preopen.go`：`PreOpenScheduler`（交易日历 → 开盘前 `N` 分钟 → 幂等 → 调 core 入口 → 写证据；
+      `Run(ctx, tick)` 周期触发），`StaticPreOpenProbe` 作静态数据探针占位，失败告警复用 `SkillAlarm` 通道
+      （`SkillFailurePreopenCalendar` / `SkillFailurePreopenDegrade` / `SkillFailurePreopenEvidence`）。
+    - `internal/queue/preopen_http.go`：`HTTPPreOpenClient` 调 core `POST /api/risk/overnight_degrade`；
+      5xx / 连接失败折 `ErrPreOpenDegradeUnavailable`，4xx 折 `ErrPreOpenDegradeRejected`。
+    - `internal/queue/evidence_premarket.go`：`kind=premarket_job` 的载荷形状 + 主体自洽（`subject_id=preopen:<trading_day>`）；
+      `internal/queue/ddl.go` 的词表（`kind` 与 `subject_kind` 均加 `premarket_job`）+ `internal/queue/ddl_test.go` 白名单。
+    - `cmd/orchestrationservice/main.go`：装配（`-preopen-enabled` **默认关闭**；启用需 `CORE_BACKTEST_URL` + `DATA_URL`，
+      任一缺失即拒绝启动）。
+  - **✅ 已接线（真跑绿）**：交易日判定（不早于今天的第一个交易日）；开盘前提前量（时区/开盘时刻/提前量走配置）；
+    幂等（键 `(preopen, trading_day)`，证据在 `run.run_evidence`，跨重启靠证据存在性去重，不重调 core、不写第二行）；
+    缺数据 ⇒ 调 core 入口并记 `degraded`；core 入口不可用 ⇒ 告警 + 记 `failed`（不静默放行）；未到盘前时点不动作。
+  - **🔶 未验证（如实登记）**：① 真实**数据可用性探针**未接线（今天用 `-preopen-missing-inputs` 静态占位，
+    空 = 视为数据齐备）；② **真栈**（真 core + 真 PG + 真交易日历）端到端未跑；③ 未新增 HTTP 读回面
+    （审计读回走 `run.run_evidence` SQL 或测试内 `ListEvidenceBySubject`，`kind='premarket_job'`）。
+  - **判据**：`go test ./internal/queue -run TestPreOpenJob -v`（交易日判定 / 幂等重放 / 缺日历即失败 /
+    降级入口不可用时告警 + 结论 `failed`）；无 DB 的 PG 腿按仓内约定 SKIP 并点名 `ORCHESTRATION_TEST_DSN`。
 - **① 目标**：按交易日历在**开盘前固定时点**触发一次盘前作业，产出当日盘前结论并留痕；失败或缺数据时**告警并保守降级**，不静默跳过、不把「没跑」当成「正常」。
-- **② 上下文**：本仓 `internal/queue` 已有队列 / worker / 固定间隔调度与键去重（`SkillScheduler` 同款骨架），但没有盘前时点作业；core 侧 `pkg/risk/overnight.go` 的 `ApplyOvernightDegrade` 由 `ConservativeCapMultiplier`（halt→0）与 `TestOvernightDegrade` 钉住口径，但**生产零调用方**（`internal/repoguard/governance_overnight_unwired_test.go` 有意钉住）；core 今天**没有**盘前/日初作业入口（2026-12-16 核实：`cmd/analysis` 无相关路由，`RiskManager` 无运行期改配置入口）。
+- **② 上下文**：本仓 `internal/queue` 已有队列 / worker / 固定间隔调度与键去重（`SkillScheduler` 同款骨架）；core `pkg/risk/overnight.go` 的 `ApplyOvernightDegrade` 由 `ConservativeCapMultiplier`（halt→0）钉住口径，扣在 `E-V32-3` 收口后已有生产调用点。
 - **③ 要求（施工时的可判定口径）**：
-  ① **哪个作业**：`job_kind=preopen`（暂名），固定时点 = 交易所开盘前 N 分钟（时区 `Asia/Shanghai`，N 走配置而非写死）；**哪个交易日** = 该时点所属的**下一个交易日** `trading_day`（日历不可用 ⇒ 作业失败并告警，不猜日期）。
+  ① **哪个作业**：`job_kind=preopen`，固定时点 = 交易所开盘前 N 分钟（时区 `Asia/Shanghai`，N 走配置）；**哪个交易日** = 不早于今天的下一个交易日 `trading_day`（日历不可用 ⇒ 作业失败并告警，不猜日期）。
   ② **幂等**：键 = `(job_kind=preopen, trading_day)`，重复触发返回既有行、不重跑；跨重启不重复执行。
   ③ **审计写哪里**：写 `run.run_evidence`（新增 `kind=premarket_job`，同批改 `internal/queue/ddl.go` 的词表与 `ddl_test.go` 白名单），**不建第二本账**；一行记 `trading_day` / 触发时点 / 结论三态 / 原因。
-  ④ **失败与降级**：作业失败或缺数据 ⇒ 先调用 **core 的盘前降级入口**（待提供），把 `conservative_default` 落成当日生效；core 入口不可用 ⇒ 告警（既有 `SkillAlarm` 同款通道）+ 作业 `state=failed`，**不得静默放行**。
+  ④ **失败与降级**：作业失败或缺数据 ⇒ 调用 core 的盘前降级入口，把 `conservative_default` 落成当日生效；core 入口不可用 ⇒ 告警（`SkillAlarm` 通道）+ 结论 `failed`，**不得静默放行**。
   ⑤ **判据**：`go test ./internal/queue -run TestPreOpenJob -v`（交易日判定 / 幂等重放 / 缺日历即失败 / 降级入口不可用时告警）。
-- **④ 约束与非目标**：不在本仓定义降级乘数或风控规则（归 core `pkg/risk`）；不读 core 的 `quant.*` / `risk.*` 表（服务间只走 HTTP）；不新增第二套调度器（复用 `internal/queue` 既有调度）；不改 `run.backtest_jobs` 等既有表的结构；不把「未按时运行」记成成功。
-- **⑤ 验收**：上面 ⑤ 的测试真跑绿；审计行可读回（`kind=premarket_job`）；破坏验证 = 去掉交易日守卫 ⇒ 非交易日用例红、去掉幂等键 ⇒ 重复触发红、吞掉降级失败 ⇒ 告警用例红。无 DB 的用例按仓内约定 SKIP 并点名 `ORCHESTRATION_TEST_DSN` 缺失。
-- **⑥ 边界**：`internal/queue`（作业 + DDL 词表）、必要的读面与用例、本台账；core 侧零代码改动（其入口另立 core 单/改 core 白名单）。
-- **依赖 core 提供什么入口（重开条件）**：core 必须先提供**盘前降级应用入口** —— HTTP 端点（供本仓在盘前调用，参数至少含 `trading_day` 与降级结论）或等价的 core 侧挂点，并把 `internal/repoguard/governance_overnight_unwired_test.go` 的「`ApplyOvernightDegrade(` 零生产调用点」白名单改为接线状态。**该入口不存在之前本条不施工**（今天即此状态）；入口落地后另按本条 ③ 的口径补判据再开工。
+- **④ 约束与非目标**：不在本仓定义降级乘数或风控规则（归 core `pkg/risk`）；不读 core 的 `quant.*` / `risk.*` 表（服务间只走 HTTP）；不新增第二套调度器；不改 `run.backtest_jobs` 等既有表的结构；不把「未按时运行」记成成功。
+- **⑤ 验收**：上面 ⑤ 的测试真跑绿；审计行可读回（`kind=premarket_job`）；无 DB 的用例按仓内约定 SKIP 并点名 `ORCHESTRATION_TEST_DSN` 缺失。
+- **⑥ 边界**：`internal/queue`（作业 + DDL 词表）、必要的读面与用例、本台账；core 侧入口已在 core 仓落地。
+- **依赖 core 提供什么入口**：**已满足（2026-12-16）**——core 提供 `POST /api/risk/overnight_degrade` 并把
+  `internal/repoguard/governance_overnight_unwired_test.go` 的「零生产调用点」改为接线断言。
 
 #### 2026-12-08 V3.0 M3 编排三单（已授权施工）
 

@@ -303,6 +303,7 @@ var migrations = []string{
 				AND position('actual_vs_expected' in have) > 0
 				AND position('revalidation_trigger' in have) > 0
 				AND position('model_evaluation' in have) > 0
+				AND position('premarket_job' in have) > 0
 		   ) THEN
 			-- 更窄的词表收不进新 kind，所以库里不可能存在「超出最终词表」的行，
 			-- 换成更宽的一版不会因存量行而失败（这正是先前只 ADD 不换的盲区）。
@@ -318,7 +319,7 @@ var migrations = []string{
 			  AND conrelid = 'run.run_evidence'::regclass
 		) THEN
 			ALTER TABLE run.run_evidence ADD CONSTRAINT run_evidence_kind_vocab
-				CHECK (kind IN ('replay','correlation','reuse','reuse_conflict','shadow','shadow_comparison','shadow_spec','oos','skill','batch_event_diff','investment_validation','technical_validation','dual_run_diff','actual_vs_expected','revalidation_trigger','model_evaluation'));
+				CHECK (kind IN ('replay','correlation','reuse','reuse_conflict','shadow','shadow_comparison','shadow_spec','oos','skill','batch_event_diff','investment_validation','technical_validation','dual_run_diff','actual_vs_expected','revalidation_trigger','model_evaluation','premarket_job'));
 		END IF;
 	END $$`,
 
@@ -385,7 +386,7 @@ var migrations = []string{
 		WHERE c.conname = 'run_evidence_subject_kind_known'
 		  AND c.conrelid = 'run.run_evidence'::regclass;
 
-		IF have IS NOT NULL AND position('''definition''' in have) = 0 THEN
+		IF have IS NOT NULL AND (position('''definition''' in have) = 0 OR position('premarket_job' in have) = 0) THEN
 			-- 更窄的词表收不进新主体类型，库里不可能有超出最终词表的行。
 			ALTER TABLE run.run_evidence DROP CONSTRAINT IF EXISTS run_evidence_subject_kind_known;
 		END IF;
@@ -398,7 +399,7 @@ var migrations = []string{
 			  AND conrelid = 'run.run_evidence'::regclass
 		) THEN
 			ALTER TABLE run.run_evidence ADD CONSTRAINT run_evidence_subject_kind_known
-				CHECK (subject_kind IS NULL OR subject_kind IN ('run','skill_job','definition'));
+				CHECK (subject_kind IS NULL OR subject_kind IN ('run','skill_job','definition','premarket_job'));
 		END IF;
 	END $$`,
 	// 按主体查证据的驱动键（技能读面走这条；run 读面仍走 run_evidence_run_idx）。
