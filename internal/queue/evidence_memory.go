@@ -69,11 +69,19 @@ func (m *MemoryEvidence) SaveEvidence(ctx context.Context, rec *EvidenceRecord) 
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	wantKey, hasKey := evidenceIdempotencyKey(&row)
 	for _, existing := range m.rows {
 		if existing.EvidenceID == row.EvidenceID {
 			// 与 PG 的主键冲突同一条报错：证据只追加，但不能有两条同一个 id
 			// （那会让「按 id 引用证据」产生二义）。
 			return nil, fmt.Errorf("%w: duplicate evidence id %q", ErrInvalidInput, row.EvidenceID)
+		}
+		if hasKey {
+			if gotKey, ok := evidenceIdempotencyKey(existing); ok && gotKey == wantKey {
+				// 与 PG 的部分唯一索引同一条报错（同键已有行）。
+				return nil, fmt.Errorf("%w: %s (existing evidence %s)",
+					ErrEvidenceIdempotencyConflict, row.Kind, existing.EvidenceID)
+			}
 		}
 	}
 	m.rows = append(m.rows, &row)

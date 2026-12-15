@@ -889,6 +889,35 @@ var migrations = []string{
 	// 按双跑查切换记录（「这轮双跑是否已经产生过裁决」）。
 	`CREATE INDEX IF NOT EXISTS authority_switches_dual_run_idx
 		ON run.authority_switches (dual_run_id, created_at ASC, switch_id ASC)`,
+
+	// ── 2026-12-16 V3 证据幂等键唯一索引（ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX）━━━━━
+	//
+	// 两种带幂等键的证据（`actual_vs_expected` / `revalidation_trigger`）此前只在
+	// 应用层「先查、后写」：并发的两个首次请求都没看到既有行时会各写一行。这里把
+	// 两把键落成**部分唯一索引**，只在库侧约束各自的 kind——其余 kind（replay /
+	// correlation / reuse / shadow / ...）仍是审计流水，同参数重复提交必须能追加
+	// 第二条，不能被唯一约束误伤。
+	//
+	// 键从 `payload_json` 取字段与 `run_evidence` 的幂等键口径逐项一致；这些字段都是
+	// 非数字字符串（hash / 日期 / 坐标 / 时刻），JSONB 的数字文本规范化不会改变它们。
+	//
+	// 建索引前已在真库按同键查重（0 重复）；若将来某库已存在同键重复行，这两条
+	// `CREATE UNIQUE INDEX` 会失败并要求先清重再前滚——迁移不做静默去重。
+	`CREATE UNIQUE INDEX IF NOT EXISTS run_evidence_actual_vs_expected_idem_uidx
+		ON run.run_evidence (
+			(payload_json->>'definition_hash'),
+			(payload_json->>'period_start'),
+			(payload_json->>'period_end')
+		)
+		WHERE kind = 'actual_vs_expected'`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS run_evidence_revalidation_trigger_idem_uidx
+		ON run.run_evidence (
+			(payload_json->>'definition_hash'),
+			(payload_json->>'kind'),
+			(payload_json->>'source_ref'),
+			(payload_json->>'observed_at')
+		)
+		WHERE kind = 'revalidation_trigger'`,
 }
 
 // Migrations 返回 DDL 的副本：调用方只能按序执行，不能改切片的元素。

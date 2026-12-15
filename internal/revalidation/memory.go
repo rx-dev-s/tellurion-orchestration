@@ -8,6 +8,7 @@ package revalidation
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -59,6 +60,12 @@ func (m *MemoryEvidence) SaveEvidence(_ context.Context, rec *queue.EvidenceReco
 	}
 	if _, ok := m.byID[in.EvidenceID]; ok {
 		return nil, ErrInvalidRequest
+	}
+	for _, existing := range m.records {
+		if queue.EvidenceKeyConflict(existing, &in) {
+			return nil, fmt.Errorf("%w: %s (existing evidence %s)",
+				queue.ErrEvidenceIdempotencyConflict, in.Kind, existing.EvidenceID)
+		}
 	}
 	m.byID[in.EvidenceID] = &in
 	m.records = append(m.records, &in)

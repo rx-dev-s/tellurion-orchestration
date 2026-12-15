@@ -14,7 +14,8 @@ package monitor
 //
 // 幂等**不靠 tick 频率**：`Service.Report` 先按 (definition_hash, period_start,
 // period_end) 查既有行，命中就不调 core、不写第二行。所以进程重启 / 多副本 /
-// 人工重放都不会写出重复证据（并发首写是已知边界，见 service.go 的 Report 注释）。
+// 人工重放都不会写出重复证据；并发首写由库侧部分唯一索引兜底，见 service.go 的
+// Report 注释。
 //
 // 容差为什么内联在配置里：v1 控制面**没有容差表存储**（双跑的 `tolerance_ref` 指向
 // 的是 spec 里的引用，没有落表）；在编排侧凭空造一张容差表就是第二本账。配置因此

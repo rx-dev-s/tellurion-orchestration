@@ -820,7 +820,7 @@ verified-by: `ORCH-V3-M3B-MONITOR-SCHEDULE`（2026-12-08：新增 §15 —— �
 }
 ```
 
-**幂等（写死，不靠 tick 频率）**：键 = `(definition_hash, period_start, period_end)`。重复 `Report` / 重复 tick / 重启 / 多副本 ⇒ 先查既有行，命中即返回既有证据（`created:false`、**不调 core、不写第二行**）；键里**没有时钟、没有随机数**。并发首写（两个请求同时都没看到行）是已知边界——治它要另立「证据唯一索引」，本单不建表。
+**幂等（写死，不靠 tick 频率）**：键 = `(definition_hash, period_start, period_end)`。重复 `Report` / 重复 tick / 重启 / 多副本 ⇒ 先查既有行，命中即返回既有证据（`created:false`、**不调 core、不写第二行**）；键里**没有时钟、没有随机数**。并发首写（两个请求同时都没看到行）由库侧部分唯一索引 `run_evidence_actual_vs_expected_idem_uidx` 兜底：输方撞键后回读既有行，返回既有证据（`created:false`），库里只可能有一行。
 
 **GET 响应**：`{evidence_id, created_at, payload_hash, evidence:{…同上摘要…}}`。没有行 ⇒ 404 `monitor_snapshot_not_found`（**不是**「没有差异」）。
 
@@ -865,7 +865,7 @@ verified-by: `ORCH-V3-M3B-MONITOR-SCHEDULE`（2026-12-08：新增 §15 —— �
 
 **GET 响应**：`{"definition_hash","triggers":[{"evidence_id","created_at","payload_hash","trigger":{…}}]}`（写入顺序升序；无行 = `triggers: []`，200）。
 
-**幂等（写死）**：键 = `(definition_hash, kind, source_ref, observed_at)`。固定 `observed_at` 的同一输入命中读回 ⇒ **不调 core、`created:false`、不写第二行**；键里没有时钟、没有随机数。并发首写（两个请求同时都没看到行）是已知边界——治它要另立「证据唯一索引」，本单不建表。
+**幂等（写死）**：键 = `(definition_hash, kind, source_ref, observed_at)`。固定 `observed_at` 的同一输入命中读回 ⇒ **不调 core、`created:false`、不写第二行**；键里没有时钟、没有随机数。并发首写（两个请求同时都没看到行）由库侧部分唯一索引 `run_evidence_revalidation_trigger_idem_uidx` 兜底：输方撞键后回读既有行，返回既有证据（`created:false`），每条幂等键只可能有一行。
 
 **三态不折叠（硬判据）**：core 5xx / 传输错误 ⇒ 503 且**一行证据都不写**（读不到 ≠ 比过且相同）；core 回 `state=unavailable` ⇒ **照实入账**（state + 非空 `reason`），**不得**折成 `not_fired`。`unavailable` 行的 `source_ref` 在 wire 上是空串，而契约要求可寻址，故填**被查询源**坐标 `revalidation://core/paper-sources/<definition_hash>/<kind>`（不是观测值坐标，是「问了哪个源却读不到」的坐标）。
 

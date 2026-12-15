@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -420,6 +421,64 @@ func TestRevalidationSourceErrorsPropagate(t *testing.T) {
 		}
 		if evidence.Len() != 0 {
 			t.Fatalf("evidence rows = %d, want 0", evidence.Len())
+		}
+	}
+}
+
+// racingTriggerEvidence 模拟并发首写竞赛：第一次 SaveEvidence 撞唯一索引，既有行
+// 此刻已由另一请求落账——服务必须回读既有行并继续入账其余七类。
+type racingTriggerEvidence struct {
+	records []*queue.EvidenceRecord
+	raced   bool
+}
+
+func (r *racingTriggerEvidence) ListEvidenceBySubject(_ context.Context, subjectKind, subjectID string) ([]*queue.EvidenceRecord, error) {
+	out := make([]*queue.EvidenceRecord, 0, len(r.records))
+	for _, record := range r.records {
+		if record.SubjectKind == subjectKind && record.SubjectID == subjectID {
+			clone := record.Clone()
+			out = append(out, &clone)
+		}
+	}
+	return out, nil
+}
+
+func (r *racingTriggerEvidence) SaveEvidence(_ context.Context, rec *queue.EvidenceRecord) (*queue.EvidenceRecord, error) {
+	if !r.raced {
+		r.raced = true
+		existing := rec.Clone()
+		existing.EvidenceID = "existing-evidence"
+		existing.CreatedAt = fixedClock()()
+		existing.PayloadHash = strings.Repeat("0", 64)
+		r.records = append(r.records, &existing)
+		return nil, fmt.Errorf("%w: %s", queue.ErrEvidenceIdempotencyConflict, rec.Kind)
+	}
+	saved := rec.Clone()
+	saved.EvidenceID = fmt.Sprintf("new-evidence-%d", len(r.records))
+	saved.CreatedAt = fixedClock()()
+	saved.PayloadHash = strings.Repeat("1", 64)
+	r.records = append(r.records, &saved)
+	return &saved, nil
+}
+
+func TestRevalidationConflictReadsBackExistingTrigger(t *testing.T) {
+	source := &fakeSource{response: responseOf(testDefinition, testObservedAt, nil)}
+	evidence := &racingTriggerEvidence{}
+	service := New(Deps{Source: source, Evidence: evidence})
+
+	result, err := service.Evaluate(context.Background(), target())
+	if err != nil {
+		t.Fatalf("Evaluate after index conflict: %v", err)
+	}
+	if len(result.Triggers) != 8 || len(evidence.records) != 8 {
+		t.Fatalf("triggers=%d records=%d, want 8 / 8", len(result.Triggers), len(evidence.records))
+	}
+	if result.Triggers[0].Created || result.Triggers[0].EvidenceID != "existing-evidence" {
+		t.Fatalf("conflict trigger = %+v, want created=false with existing evidence id", result.Triggers[0])
+	}
+	for i := 1; i < len(result.Triggers); i++ {
+		if !result.Triggers[i].Created {
+			t.Fatalf("trigger[%d] should be newly created: %+v", i, result.Triggers[i])
 		}
 	}
 }

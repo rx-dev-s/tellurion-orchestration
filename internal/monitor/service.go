@@ -19,6 +19,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -126,8 +127,10 @@ func New(deps Deps) *Service {
 //
 // 幂等键算法（写死在这里，可用注释复核）：策略定义身份 + 周期闭区间两端。
 // **不含时钟、不含随机数**：同一 (定义, 周期) 在任何进程、任何重启后都得到同一次
-// 查重；重复 tick / 多副本 / 人工重放都撞同一把键。并发的两个首次 Report 都还没看到
-// 行，理论上可各写一行——台账另立「证据唯一索引」才治得了（本单不建表、不加约束）。
+// 查重；重复 tick / 多副本 / 人工重放都撞同一把键。并发的两个首次 Report 都可能
+// 先查不到行：库侧部分唯一索引 `run_evidence_actual_vs_expected_idem_uidx` 兜底，
+// 撞键方收到 ErrEvidenceIdempotencyConflict 后回读既有行返回 created=false
+// （ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX）。
 func (s *Service) Report(ctx context.Context, target Target) (Result, error) {
 	if err := target.Validate(); err != nil {
 		return Result{}, err
@@ -176,6 +179,16 @@ func (s *Service) Report(ctx context.Context, target Target) (Result, error) {
 		Payload:     payload,
 	})
 	if err != nil {
+		if errors.Is(err, queue.ErrEvidenceIdempotencyConflict) {
+			// 并发首写竞赛里输的一方：既有行已由另一请求落账，回读它折成幂等返回。
+			read, found, lookupErr := s.findExisting(ctx, target)
+			if lookupErr != nil {
+				return Result{}, lookupErr
+			}
+			if found {
+				return Result{EvidenceID: read.EvidenceID, Created: false, Evidence: read.Evidence, PayloadHash: read.PayloadHash}, nil
+			}
+		}
 		return Result{}, err
 	}
 	return Result{

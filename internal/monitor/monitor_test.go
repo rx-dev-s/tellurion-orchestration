@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -433,6 +434,80 @@ func TestScheduleValidationRejectsIdentityDrift(t *testing.T) {
 	}
 	if _, err := monitor.NewScheduler(monitor.New(monitor.Deps{}), []monitor.MonitorSchedule{schedule}, monitor.SchedulerOptions{}); err == nil {
 		t.Fatal("NewScheduler must refuse an inconsistent schedule")
+	}
+}
+
+// racingEvidence 模拟并发首写竞赛：第一次 SaveEvidence 撞唯一索引，既有行此刻已由
+// 另一请求落账——服务必须回读并返回 created=false（ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX）。
+type racingEvidence struct {
+	existing *queue.EvidenceRecord
+	records  []*queue.EvidenceRecord
+	raced    bool
+}
+
+func (r *racingEvidence) ListEvidenceBySubject(_ context.Context, subjectKind, subjectID string) ([]*queue.EvidenceRecord, error) {
+	out := make([]*queue.EvidenceRecord, 0, len(r.records))
+	for _, record := range r.records {
+		if record.SubjectKind == subjectKind && record.SubjectID == subjectID {
+			clone := record.Clone()
+			out = append(out, &clone)
+		}
+	}
+	return out, nil
+}
+
+func (r *racingEvidence) SaveEvidence(_ context.Context, rec *queue.EvidenceRecord) (*queue.EvidenceRecord, error) {
+	if !r.raced {
+		r.raced = true
+		r.records = append(r.records, r.existing)
+		return nil, fmt.Errorf("%w: %s", queue.ErrEvidenceIdempotencyConflict, rec.Kind)
+	}
+	clone := rec.Clone()
+	return &clone, nil
+}
+
+func TestReportConflictReadsBackExistingEvidence(t *testing.T) {
+	payload, err := json.Marshal(queue.ActualVsExpectedEvidence{
+		SnapshotID:     strings.Repeat("1", 32),
+		ContentHash:    strings.Repeat("2", 64),
+		DefinitionHash: testDefinition,
+		PeriodStart:    testPeriodFrom,
+		PeriodEnd:      testPeriodTo,
+		Coverage:       "incomplete",
+		Dimensions: []queue.ActualVsExpectedDimension{
+			{Name: "exposure", Status: "absent"},
+			{Name: "fills", Status: "absent"},
+			{Name: "returns", Status: "absent"},
+			{Name: "risk", Status: "absent"},
+			{Name: "stability", Status: "absent"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal existing payload: %v", err)
+	}
+	racing := &racingEvidence{existing: &queue.EvidenceRecord{
+		EvidenceID:  "existing-evidence",
+		Kind:        queue.EvidenceKindActualVsExpected,
+		SubjectKind: queue.SubjectKindDefinition,
+		SubjectID:   testDefinition,
+		Payload:     payload,
+		PayloadHash: strings.Repeat("3", 64),
+	}}
+	reporter := &fakeReporter{body: snapshotBytes(t, testDefinition, testPeriodFrom, testPeriodTo, nil)}
+	service := monitor.New(monitor.Deps{Reporter: reporter, Evidence: racing})
+
+	result, err := service.Report(context.Background(), testTarget(t))
+	if err != nil {
+		t.Fatalf("Report after index conflict: %v", err)
+	}
+	if result.Created || result.EvidenceID != "existing-evidence" {
+		t.Fatalf("Report after conflict = %+v, want created=false with existing evidence id", result)
+	}
+	if result.Snapshot != nil {
+		t.Fatal("conflict readback must not pretend it computed a fresh snapshot")
+	}
+	if result.Evidence.PeriodEnd != testPeriodTo || result.PayloadHash != strings.Repeat("3", 64) {
+		t.Fatalf("readback = %+v, want existing evidence summary", result)
 	}
 }
 

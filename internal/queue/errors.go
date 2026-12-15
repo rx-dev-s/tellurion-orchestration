@@ -46,4 +46,8 @@ var (
 	// **不覆盖**：与 ErrArtifactConflict 同一条纪律——覆盖等于把两份报告并成一份，
 	// 读的人再也分不清哪份是当初那份。同值重放不是冲突。
 	ErrReportConflict = errors.New("queue: parent report already recorded with a different identity")
+	// ErrEvidenceIdempotencyConflict 是 `run.run_evidence` 幂等键唯一索引拒写：
+	// 同键已有行（`actual_vs_expected` / `revalidation_trigger` 两把键）。上层可据此
+	// 回读既有行折成幂等返回；无幂等键的审计流水 kind 不会拿到这个错误。
+	ErrEvidenceIdempotencyConflict = errors.New("queue: evidence idempotency key already recorded")
 )

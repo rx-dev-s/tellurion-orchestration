@@ -490,7 +490,7 @@ Go 侧是 `queue.KernelOf`，PG 侧是 `claimSQL` 里 `jsonb_typeof(request_json
 - **分层**：`internal/httpapi/monitor.go`（两条路由）→ `internal/monitor`（`Service` + `Scheduler` + 两个 port：`Reporter` 打 core 的只读端点、`EvidenceStore` 写既有 `run.run_evidence`）→ `internal/pgstore/evidence.go`（复用，不新增表）。
 - **不算指标**：五维快照由 core `POST /api/paper/actual-vs-expected` 计算（T8），本仓只搬运 + 用 `monitor.ParseActualVsExpected` 复核形状；证据只存摘要（两个派生指纹 + 五维状态 + `coverage` + 可选报告坐标），**不存快照全量**（D-7）。
 - **主体是策略定义**：`kind=actual_vs_expected` + `subject_kind=definition`（`subject_id=definition_hash`）、`run_id` 为空。库侧主体词表随之扩到 `{run, skill_job, definition}`，替换块与 kind 词表同一写法（先读约束定义、缺值才删 → 守卫 ADD）。
-- **幂等**：键 = `(definition_hash, period_start, period_end)`；重复 `Report` / 重复 tick / 重启都先查既有行，命中即返回 `created:false`，不调 core、不写第二行。并发首写是已知边界（要治它得另立证据唯一索引）。
+- **幂等**：键 = `(definition_hash, period_start, period_end)`；重复 `Report` / 重复 tick / 重启都先查既有行，命中即返回 `created:false`，不调 core、不写第二行。并发首写由库侧部分唯一索引 `run_evidence_actual_vs_expected_idem_uidx` 兜底（撞键方回读既有行折成 `created:false`，`ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX`）。
 - **三态不折叠**：core 5xx / 传输失败 ⇒ 错误且**零证据**；`coverage=unavailable` 的 200 ⇒ 照实入账（`reason` 必填）。
 - **装配 fail-closed**：证据账本恒装配；`Reporter` 只在 `CORE_PAPER_URL` 非空时构造（否则 POST 503 `monitor_reporter_unwired`，GET 照常）。`-monitor-schedule-file`（`MONITOR_SCHEDULE_FILE`）默认关闭；配了文件但无 `CORE_PAPER_URL` ⇒ 拒绝启动。`-monitor-tick` 默认 1m（去重靠幂等键，不靠频率）。
 - **容差来源**：v1 控制面没有容差表存储，调度配置**内联**契约对象 `dualrun.Tolerance`（含 `content_hash`），启动期 `Validate` 复算；不凭空造第二本容差账。
@@ -500,7 +500,7 @@ Go 侧是 `queue.KernelOf`，PG 侧是 `claimSQL` 里 `jsonb_typeof(request_json
 - **分层**：`internal/httpapi/revalidation.go`（两条路由）→ `internal/revalidation`（`Service` + 两个 port：`SourceReader` 打 core 的只读触发源、`EvidenceStore` 写既有 `run.run_evidence`）→ `internal/pgstore/evidence.go`（复用，不新增表）。
 - **不判判据**：八类源由 core `POST /api/paper/revalidation-sources` 观测（T13 腿），本仓只搬运结论、复核形状（恰好 8 条 / 冻结顺序 / 三态闭集 / 坐标自洽）；定义身份归 strategy、漂移判据归 analytics——读不到就是 `unavailable`，不替它们编值。
 - **主体是策略定义**：`kind=revalidation_trigger` + `subject_kind=definition`（`subject_id=definition_hash`）、`run_id` 为空；八条**全部**入账（`not_fired` 也是合法记录）。kind 词表扩到十五值（最终形态）。
-- **幂等**：键 = `(definition_hash, kind, source_ref, observed_at)`；固定 `observed_at` 的同一输入命中读回，不调 core、不写第二行。并发首写是已知边界（要治它得另立证据唯一索引）。
+- **幂等**：键 = `(definition_hash, kind, source_ref, observed_at)`；固定 `observed_at` 的同一输入命中读回，不调 core、不写第二行。并发首写由库侧部分唯一索引 `run_evidence_revalidation_trigger_idem_uidx` 兜底（撞键方回读既有行折成 `created:false`，`ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX`）。
 - **三态不折叠**：core 5xx / 传输失败 ⇒ 错误且**零证据**；`state=unavailable` 的 200 ⇒ 照实入账（`reason` 必填，`source_ref` 用被查询源坐标）。触发通道**承载不了状态迁移**：载荷没有 `to`，`ParseTrigger` 拒未知字段。
 - **装配 fail-closed**：证据账本恒装配；`SourceReader` 只在 `CORE_PAPER_URL` 非空时构造（否则 POST 503 `revalidation_source_unwired`，GET 照常）。**没有后台调度**（本单只做显式触发；调度缺口是已知边界）。
 

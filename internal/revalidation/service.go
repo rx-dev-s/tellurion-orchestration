@@ -22,6 +22,7 @@ package revalidation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -189,8 +190,10 @@ type storedTrigger struct {
 //  6. 逐条映射成 `lifecycle.Trigger` 并按 `(definition_hash, kind, source_ref,
 //     observed_at)` 查重：命中返回既有行，未命中落一行。
 //
-// 并发的两个首次 Evaluate 都还没看到行时理论上可各写一行——幂等键只在应用层查重，
-// 治它要另立「证据唯一索引」（本单不改表、不加约束）；台账如实登记为已知边界。
+// 并发的两个首次 Evaluate 都可能先查不到行：库侧部分唯一索引
+// `run_evidence_revalidation_trigger_idem_uidx` 兜底，撞键方收到
+// ErrEvidenceIdempotencyConflict 后回读既有行折成 created=false
+// （ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX）。
 func (s *Service) Evaluate(ctx context.Context, target Target) (Result, error) {
 	if err := target.Validate(); err != nil {
 		return Result{}, err
@@ -248,6 +251,21 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Result, error) {
 			Payload:     payload,
 		})
 		if err != nil {
+			if errors.Is(err, queue.ErrEvidenceIdempotencyConflict) {
+				// 并发首写竞赛里输的一方：清点既有行并命中当前键（另一请求已落账）。
+				updated, listErr := s.listTriggers(ctx, definition)
+				if listErr != nil {
+					return Result{}, listErr
+				}
+				existingByKey = make(map[string]storedTrigger, len(updated))
+				for _, stored := range updated {
+					existingByKey[idempotencyKey(stored.Trigger)] = stored
+				}
+				if prior, ok := existingByKey[key]; ok {
+					triggers = append(triggers, TriggerResult{EvidenceID: prior.EvidenceID, Created: false, Trigger: prior.Trigger})
+					continue
+				}
+			}
 			return Result{}, err
 		}
 		existingByKey[key] = storedTrigger{

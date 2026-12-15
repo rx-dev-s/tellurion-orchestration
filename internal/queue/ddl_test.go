@@ -176,6 +176,46 @@ func TestMigrationsCoverAllRunTables(t *testing.T) {
 	if !strings.Contains(normalized, "CREATE INDEX IF NOT EXISTS run_evidence_subject_idx ON run.run_evidence") {
 		t.Fatal("run_evidence subject index is missing")
 	}
+	// ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX：两种带幂等键的 kind 各有一条**部分唯一索引**，
+	// 键与幂等键逐项同口径，且只约束自己的 kind（审计流水类 kind 仍可重复追加）。
+	for _, tc := range []struct {
+		index string
+		keys  []string
+		kind  string
+	}{
+		{
+			index: "run_evidence_actual_vs_expected_idem_uidx",
+			keys:  []string{"payload_json->>'definition_hash'", "payload_json->>'period_start'", "payload_json->>'period_end'"},
+			kind:  "actual_vs_expected",
+		},
+		{
+			index: "run_evidence_revalidation_trigger_idem_uidx",
+			keys:  []string{"payload_json->>'definition_hash'", "payload_json->>'kind'", "payload_json->>'source_ref'", "payload_json->>'observed_at'"},
+			kind:  "revalidation_trigger",
+		},
+	} {
+		stmt := ""
+		for _, s := range stmts {
+			if strings.Contains(normalizedOf(s), tc.index) {
+				stmt = normalizedOf(s)
+				break
+			}
+		}
+		if stmt == "" {
+			t.Fatalf("evidence idempotency unique index %s is missing", tc.index)
+		}
+		if !strings.HasPrefix(stmt, "CREATE UNIQUE INDEX IF NOT EXISTS "+tc.index+" ON run.run_evidence") {
+			t.Fatalf("index %s must be a unique index on run.run_evidence, got: %s", tc.index, stmt)
+		}
+		for _, key := range tc.keys {
+			if !strings.Contains(stmt, "("+key+")") {
+				t.Fatalf("index %s must key on %s, got: %s", tc.index, key, stmt)
+			}
+		}
+		if !strings.Contains(stmt, "WHERE kind = '"+tc.kind+"'") {
+			t.Fatalf("index %s must be partial on kind=%s, got: %s", tc.index, tc.kind, stmt)
+		}
+	}
 	// 复用查询的驱动键：按 request_hash 找同一次求值的历史结论。
 	if !strings.Contains(normalized, "CREATE INDEX IF NOT EXISTS backtest_jobs_request_hash_idx ON run.backtest_jobs") {
 		t.Fatal("backtest_jobs.request_hash index is missing")

@@ -284,6 +284,15 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pe) && pe.Code == "23505"
 }
 
+// uniqueViolationConstraint 返回 23505 命中的约束 / 索引名（不是唯一违约则空串）。
+func uniqueViolationConstraint(err error) string {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return pe.ConstraintName
+	}
+	return ""
+}
+
 // isForeignKeyViolation 识别外键违约（23503）。`run_artifacts.run_id` 的 FK 是
 // 「留痕只能指向存在的 run」的数据库兜底；这里把它翻成与内存实现同一条
 // ErrJobNotFound，而不是把驱动错误漏到调用方。

@@ -76,6 +76,7 @@ func TestMigrateIsIdempotentAndCreatesTheWholeSchema(t *testing.T) {
 		"batch_runs_idempotency_key_uidx", "walk_forward_reports_idempotency_key_uidx",
 		"parent_jobs_idempotency_key_uidx", "parent_jobs_plan_hash_uidx", "parent_jobs_kind_status_idx",
 		"run_evidence_run_idx", "evidence_attempts_run_idx",
+		"run_evidence_actual_vs_expected_idem_uidx", "run_evidence_revalidation_trigger_idem_uidx",
 	} {
 		var n int
 		if err := store.Pool().QueryRow(ctx,

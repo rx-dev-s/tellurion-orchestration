@@ -260,6 +260,59 @@ func PrepareEvidence(rec *EvidenceRecord) error {
 	return nil
 }
 
+// evidenceIdempotencyKey 返回带幂等键证据的唯一键（规范化串）；ok=false 表示该
+// kind 只追加（replay / correlation / reuse / ... 没有幂等键）。
+//
+// 与库侧两条部分唯一索引同口径（internal/queue/ddl.go）：
+//   - actual_vs_expected: (definition_hash, period_start, period_end)
+//   - revalidation_trigger: (definition_hash, kind, source_ref, observed_at)
+//
+// 只在 `PrepareEvidence` 之后调用（载荷已校验并归一），所需字段必然存在。
+func evidenceIdempotencyKey(rec *EvidenceRecord) (string, bool) {
+	var parts []string
+	switch rec.Kind {
+	case EvidenceKindActualVsExpected:
+		var p struct {
+			DefinitionHash string `json:"definition_hash"`
+			PeriodStart    string `json:"period_start"`
+			PeriodEnd      string `json:"period_end"`
+		}
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return "", false
+		}
+		parts = []string{string(rec.Kind), p.DefinitionHash, p.PeriodStart, p.PeriodEnd}
+	case EvidenceKindRevalidationTrigger:
+		var p struct {
+			DefinitionHash string `json:"definition_hash"`
+			Kind           string `json:"kind"`
+			SourceRef      string `json:"source_ref"`
+			ObservedAt     string `json:"observed_at"`
+		}
+		if err := json.Unmarshal(rec.Payload, &p); err != nil {
+			return "", false
+		}
+		parts = []string{string(rec.Kind), p.DefinitionHash, p.Kind, p.SourceRef, p.ObservedAt}
+	default:
+		return "", false
+	}
+	encoded, err := json.Marshal(parts)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+// EvidenceKeyConflict 报告两条证据是否撞同一把幂等键（仅带幂等键的两种 kind 成立）。
+// 内存实现用它复刻 PG 部分唯一索引的拒写语义，避免「内存绿 / PG 红」。
+func EvidenceKeyConflict(a, b *EvidenceRecord) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ka, oka := evidenceIdempotencyKey(a)
+	kb, okb := evidenceIdempotencyKey(b)
+	return oka && okb && ka == kb
+}
+
 // prepareEvidenceSubject 归一并校验证据主体（run / skill_job）。
 //
 // 三条判据：

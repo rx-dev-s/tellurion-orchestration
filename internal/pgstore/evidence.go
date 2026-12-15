@@ -108,7 +108,12 @@ func (e *Evidence) SaveEvidence(ctx context.Context, rec *queue.EvidenceRecord) 
 			return nil, fmt.Errorf("%w: %s", queue.ErrJobNotFound, in.RunID)
 		}
 		if isUniqueViolation(err) {
-			return nil, fmt.Errorf("%w: duplicate evidence id %q", queue.ErrInvalidInput, in.EvidenceID)
+			switch uniqueViolationConstraint(err) {
+			case "run_evidence_actual_vs_expected_idem_uidx", "run_evidence_revalidation_trigger_idem_uidx":
+				return nil, fmt.Errorf("%w: %s", queue.ErrEvidenceIdempotencyConflict, in.Kind)
+			default:
+				return nil, fmt.Errorf("%w: duplicate evidence id %q", queue.ErrInvalidInput, in.EvidenceID)
+			}
 		}
 		return nil, err
 	}
