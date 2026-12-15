@@ -10,6 +10,7 @@
 | `ORCH-V2-P1D-GRID-BUDGET` | 网格搜索预算硬闸 + 结果复用（`I-V24.P6`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/plan -run TestPlateauBudget -v`；[ADR 0003](../adr/0003-grid-budget-and-result-reuse.md) |
 | `ORCH-V2-P2B-SHADOW-JOB` | 影子任务的车道隔离 + 证据（`I-V25.P4`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/queue -run TestShadowJob -v`；[ADR 0004](../adr/0004-shadow-lane-isolation.md) |
 | `ORCH-V2-P2D-SKILL-EXEC` | 技能宿主执行（`I-V40.P3`：独立车道 + 锁定参数原字节 + 证据合并 + 调度触发） | 2026-12-04（第一切片 2026-12-01） | 见下表「收口记录」 | `go test ./internal/queue -run 'TestSkillExecution\|TestSkillHostWritesMergedEvidence\|TestSkillScheduler' -v`；[ADR 0005](../adr/0005-skill-host-execution.md) |
+| `ORCH-V2-V43-P5-REPORT-EVIDENCE` | 报告类证据入账（B1/B2 本仓已落；B3 core 写 OOS 证据 + 消费） | 2026-12-15 | core `1a5535b`（PR #18） | 归档「2026-12-15 收口」节；core `go test ./cmd/analysis/ -run 'TestOOSEvidence|...'` |
 | `ORCH-TEST-PROMOTION-REVIEW-RED` | `TestPromotionReviewEndpoint` 既有红（有限期例外的到期判定 vs 用例死写日期） | 2026-12-15 | `4a17e60`（测试腿） | `go test ./internal/httpapi -run TestPromotion -count=1 -v`；全量 `go test ./... -count=1 -coverprofile`（total 56.9% ≥ 门 51%） |
 
 ---
@@ -162,3 +163,32 @@
 > - **破坏验证**（改完立即还原，工作树只留测试文件一处 diff）：把 `RoleException.valid` 的到期判定改成恒 `true` ⇒ `过期例外 = 201` 红（期望 409 `role_separation_violation`）；原始红（`now` 越过 `2026-12-14`）⇒ `有限期例外 = 409` 红。两侧判据都被咬住。
 > - **边界与后续**：不改 `internal/promotion` 的到期语义与装配——「clock 注入面是否该从 store 扩到 httpapi 服务」属另立单，本单不动；无表 / 接口 / 链路变更，故未改 `db-schema.md` / `api-schema.md` / `dataflow.md`。
 
+#### ORCH-V2-V43-P5-REPORT-EVIDENCE ✅ 2026-12-15
+
+> **原文（2026-12-01 立单，状态 ⏸：B1/B2 已落、B3 待做）**
+
+
+> 来源：`tellurion:docs/design` §1 `I-V43.P5` + §3 `E-V43-1`；裁决见 [ADR 0007](adr/0007-evidence-assembly-ownership.md)。同批改动：analytics `ShadowDeltaReport.BuildComparisonEvidence`（`tellurion-analytics:internal/analysis/shadow_evidence.go`）；契约 `tellurion-contracts:evidence/`（`v0.18.0`）。
+
+- **① 目标**：让「影子比完了吗、几条指标没过」「样本外过没过」在证据账本里有**结论**，而不只是提交坐标；B2 起由本仓按类给三态成品，core 只消费。
+- **② 上下文（实测，2026-12-01）**：旧 `kind=shadow` 只有 `candidate_run_id` / `baseline_run_id` / 两个 hash；`oos` 根本没有 kind，core 的 `POST /api/walkforward` 只回响应不落库；`oos_report_ref` 是 `orch://evidence/oos/...` 这种**不可解析的裸 ref**（kind 白名单无 oos）。调查件：`tellurion:reports/v2/E-V43-1/evidence-surface-survey.md`。
+- **③ 要求（B1 已落）**：
+  1. 新增 `kind=shadow_comparison`（`queue/evidence.go`）：候/基身份 + `report_ref`（必须 `scheme://`）+ `report_hash` + `complete`（必须 true）+ `basis`（out_of_sample / in_sample）+ `metrics_total` / `metrics_failed`（`0 ≤ failed ≤ total`，`total > 0`）；
+  2. 新增 `kind=oos`：`report_ref` + `report_hash` + `completed`（必须 true）+ `passed` + `windows` / `isolation_gap_days` / `train_days` / `test_days` / `step_days`（五者必须为正）；
+  3. 写入口 `POST /api/runs/jobs/{id}/shadow-comparison` 与 `POST /api/runs/jobs/{id}/oos-evidence`（201 新建 / 200 幂等 / 400 半成品，错误点名缺项）；只接受这两种 kind，replay/shadow 等仍走各自专用路径；
+  4. `RecordReportEvidence` 先本进程校验再落库，同 kind 同规范载荷幂等。
+  5. **B2（2026-12-01 已落）**：两类载荷与证据包三态收口到 `tellurion-contracts v0.18.0`（`evidence/` 包），本仓的两个 `validate*` 改为解码契约类型后调 `Validate`，写入口直接解码契约类型；新增读面 `GET /api/runs/{id}/evidence-pack` —— 逐类 `present` / `absent` / `unavailable`，任一 `unavailable` ⇒ **整体 503 `evidence_unavailable`**，**禁止** 200 + 空数组；只覆盖账本拥有的两类（`strategy_identity` / `v1_elements` 归 core 合并，不冒充 `absent`）。
+- **④ 约束与非目标**：不改 `run.run_evidence` 表结构（不建表、不改列，只加 kind 与载荷校验，与 ADR 0002/0005 同口径）；不解释业务结论（`passed` / `basis` 原样存）；B2 已落三态读面但**不改 core**（B3 才轮到）。
+- **⑤ 验收**：`go test ./internal/queue -run "TestRecordReportEvidence|TestEvidencePack" -v`、`go test ./internal/httpapi -run "TestReportEvidenceEndpoints|TestEvidencePack" -v` 真跑；analytics 侧 `go test ./internal/analysis -run TestBuildComparisonEvidence -v`。
+  破坏验证（独立 worktree，还原后复绿）：`complete=false` 放行 ⇒ `complete=false` 子用例红；去掉可寻址校验 ⇒ `裸 report_ref` 红；OOS 正数校验短路 ⇒ `隔离带为 0`/`折数为 0` 红；analytics 去掉完整性闸 ⇒ `不完整报告不得构造成证据` 红；analytics 去掉契约自检 ⇒ `裸 ref` 红。
+  **B2 破坏验证**：`absent` 渲染成 `unavailable` ⇒ `TestEvidencePack_AbsentIsAbsentNotUnavailable` 红（503）；`unavailable` 降级成 200 + 空数组 ⇒ `TestEvidencePack_LedgerDownIs503NotAbsent` 红（200 / `items:null`）；账本连不上时返回 `absent` ⇒ 同一用例与 `TestEvidencePack_HalfReadRowIsUnavailable` 红。
+- **已落（2026-12-15，B1 落库面缺口）**：B1/C3 的三条报告类证据**写入口**此前未在 `internal/httpapi/policy.go` 的策略表登记——生产（有 `JWT_SECRET`）下闸恒 fail-closed `403 forbidden`，任何生产者都写不进账本，core 的消费侧只能永远读到 `absent`（证据链断在落库，不是断在消费端）。补齐 `POST /api/runs/jobs/{id}/shadow-comparison`、`POST /api/runs/jobs/{id}/oos-evidence`、`POST /api/research/trials/{trial_id}/oos-evidence` 三条 `service` 条目 + `g2_test.go` 路由普查三行（装配 `WithResearchOOS` 让第三条真实注册），新增 `TestReportEvidenceEndpointsRequireServiceRole`（无凭证 401 / viewer 403 / service 201）；`api-schema.md` §6 的 56 → 59。**B3（core `champion_stage_source` 消费 + core walkforward 产 OOS 证据）仍待做，落点在 core 仓，本仓无缺口。**
+- **⑥ 边界**：B2 已落；B3 = core `champion_stage_source` 消费（`absent` 进 missing、`unavailable` 透传 503，不许降级成「没证据」更不许放行）。生产者接线：analytics 报告 → 调本仓端点（尚未接线，报告目前只能由持有方手工投递）；core 的 walkforward → `oos-evidence`（属 B3 的 core 改动）。
+- **重开条件**：① 开始 B3（core 消费）；② analytics/strategy 任一侧要求新增报告类 kind（如 `refinement`）；③ 发现 analytics 与 orch 的载荷键再次漂移（那时先改契约，不许在任一侧补键）。
+
+> **收口记录（2026-12-15，B3 落点 core，本仓零代码改动）**
+>
+> - **B3 判据（core 实跑）**：`CORE-V2-V43-P5-REPORT-EVIDENCE` ✅ 2026-12-15 —— `POST /api/walkforward` 按可选 `evidence` 锚点写 `kind=oos` 结论入账本（`cmd/analysis/walkforward_evidence.go`），响应带 `oos_evidence` 三态（`present` / `not_evaluated` / `unavailable`）；消费侧 `champion_evidence.go` / `champion_stage_source.go` 的 `absent` 进 missing、`unavailable` 透传 503。core 判据：`go test ./cmd/analysis/ -run 'TestOOSEvidence|TestPublishWalkForwardOOSEvidence|TestWalkForwardHandlerOOSEvidence|TestWriteWalkForwardReport' -count=1` 新增 12 条顶层用例全绿 + 三条破坏验证复红后逐字节还原。
+> - **merge 证据**：core PR #18「feat(walkforward): B3 把样本外结论写入编排证据账本」，`merged=true`、merge commit `1a5535b`（2026-12-15T12:21:44Z）。
+> - **本仓腿**：B1 三条写入口（`shadow-comparison` / `oos-evidence` / `research trials oos-evidence`）与 B2 证据包三态读面此前已落；2026-12-15 补齐的 `service` 策略表条目与路由普查不因本条回退。
+> - **重开条件**：① 已满足并关闭；② 未出现新的报告类 kind 需求；③ 载荷键未再漂移。
