@@ -3,8 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,14 +20,7 @@ func newServer() (*Server, *queue.Memory) {
 
 func do(t *testing.T, s *Server, method, path, body string) (int, string) {
 	t.Helper()
-	var rd io.Reader
-	if body != "" {
-		rd = strings.NewReader(body)
-	}
-	req := httptest.NewRequest(method, path, rd)
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	return rec.Code, rec.Body.String()
+	return doAuth(t, s, method, path, body, "")
 }
 
 func wantCode(t *testing.T, got int, body string, wantStatus int, wantCode string) {
