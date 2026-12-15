@@ -34,19 +34,17 @@ func newParentServer(t *testing.T) (*Server, *queue.Memory, *queue.MemoryParents
 		Now:   func() time.Time { return baseTime },
 		NewID: func() string { return "parent-fixed" },
 	})
-	// 窗锁签发门装的是桩（真实现打 core，测试不该出网）：桩用 plan.SplitWindows
-	// 切同一份输入，所以「签发方折 = 本地折」，走的就是生产上必须成立的那条路径。
+	// 窗锁签发门装的是桩（真实现打 core，测试不该出网）：桩返回预置的折，
+	// 走的就是生产上「children 由 core 折派生」那条路径（不再本地切窗）。
 	return New(m, WithParents(store), WithWindowLockSigner(stubLockSigner{}), WithAuthorizer(allowAllAuthorizer{})), m, store
 }
 
-// stubLockSigner 是 core 签发端点的桩：按请求里的日历 + 参数 + 隔离带用
-// `plan.SplitWindows` 切窗并返回折。`shift` 非 0 时把第一折的 test_end 挪走，
-// 用来验证「签发方与本地不一致」那条 fail-closed 路径。
-type stubLockSigner struct {
-	shift int
-}
+// stubLockSigner 是 core 签发端点的桩：按请求里的日历 + 参数 + 隔离带切出折。
+// 编排不再本地切窗（ORCH-V27-WFA-SPLIT-SINGLE-SOURCE），children 由这里返回的折派生，
+// 所以桩必须像 core 一样按**生效参数**切片（三态窗口用例靠它验证默认/显式）。
+type stubLockSigner struct{}
 
-func (s stubLockSigner) Sign(_ context.Context, req run.WindowLockRequest) (run.WindowLockResponse, error) {
+func (stubLockSigner) Sign(_ context.Context, req run.WindowLockRequest) (run.WindowLockResponse, error) {
 	days := make([]time.Time, len(req.TradingDays))
 	for i, raw := range req.TradingDays {
 		d, err := time.Parse(plan.DateLayout, raw)
@@ -73,29 +71,49 @@ func (s stubLockSigner) Sign(_ context.Context, req run.WindowLockRequest) (run.
 	cfg.PurgeDays = req.PurgeEmbargo.PurgeDays
 	cfg.EmbargoDays = req.PurgeEmbargo.EmbargoDays
 
-	windows, err := plan.SplitWindows(days, cfg)
-	if err != nil {
-		return run.WindowLockResponse{}, err
-	}
-	folds := make([]run.LockedFold, len(windows))
-	for i, w := range windows {
-		folds[i] = run.LockedFold{
-			Fold:       w.Index,
-			TrainStart: w.TrainStart.Format(plan.DateLayout),
-			TrainEnd:   w.TrainEnd.Format(plan.DateLayout),
-			TestStart:  w.TestStart.Format(plan.DateLayout),
-			TestEnd:    w.TestEnd.Format(plan.DateLayout),
-		}
-	}
-	if s.shift != 0 && len(folds) > 0 {
-		folds[0].TestEnd = folds[0].TestStart
-	}
+	folds := stubCoreFolds(days, cfg)
 	return run.WindowLockResponse{
 		TestWindowLock: run.OOSLock{Folds: folds, Digest: "stub-digest"},
 		OOSStatus:      "locked",
 		OOSValid:       true,
 		IssuedAt:       "2026-12-01T00:00:00Z",
 	}, nil
+}
+
+// stubCoreFolds 是测试桩对 core 切窗（buildWindowsWithGap）的模拟：切窗在生产里只有
+// core 一份实现，这里仅用于给签发桩造「core 会返回的折」。口径兜住 purge 从训练段
+// 尾部切、embargo 让测试段再往后空——与 core 逐折相同，这样三态窗口用例能验证
+// 「默认值 / 显式值」真的影响折数。
+func stubCoreFolds(days []time.Time, cfg plan.WindowConfig) []run.LockedFold {
+	c, err := cfg.Normalize()
+	if err != nil {
+		return nil
+	}
+	need := c.TrainDays + c.Gap() + c.TestDays
+	if len(days) < need {
+		return nil
+	}
+	var out []run.LockedFold
+	for start := 0; start+need <= len(days); {
+		trainEnd := start + c.TrainDays - 1
+		trainCut := trainEnd - c.PurgeDays
+		testStart := trainEnd + 1 + c.EmbargoDays
+		testEnd := testStart + c.TestDays - 1
+		if trainCut-start+1 >= c.MinTrainDays {
+			out = append(out, run.LockedFold{
+				Fold:       len(out) + 1,
+				TrainStart: days[start].Format(plan.DateLayout),
+				TrainEnd:   days[trainCut].Format(plan.DateLayout),
+				TestStart:  days[testStart].Format(plan.DateLayout),
+				TestEnd:    days[testEnd].Format(plan.DateLayout),
+			})
+		}
+		if c.StepDays > len(days)-start {
+			break
+		}
+		start += c.StepDays
+	}
+	return out
 }
 
 func batchParentBody(key string) string {

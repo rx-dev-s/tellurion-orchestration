@@ -88,7 +88,7 @@ func validateResearchResolution(res *UniverseResolution, ref ObjectRef, asOf str
 // injectStockPool 把解析出的成员 symbols 写进 base run_spec 的 `stock_pool` 键。
 //
 // 为什么是注入而不是改 contracts：BaseRunSpec 是跨仓冻结形状（没有票池字段），
-// core worker 信封的票池入口是 `stock_pool`；plan.ExpandWalkForward 对 base
+// core worker 信封的票池入口是 `stock_pool`；plan.ExpandWalkForwardWindows 对 base
 // 只替换日期键、其余原样透传。map 重编码的键序是确定的（encoding/json 排序），
 // 同一冻结协议 + 同一解析结果 ⇒ 同一份 base 字节。
 func injectStockPool(base json.RawMessage, symbols []string) (json.RawMessage, error) {

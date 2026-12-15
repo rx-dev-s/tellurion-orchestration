@@ -210,8 +210,9 @@ func batchRequest(r run.ParentSubmitRequest) (plan.BatchRequest, error) {
 }
 
 // walkForwardRequest 把 wire 载荷折成 plan 的三元输入，并逐项点名非法字段。
-// 日期只接受 `YYYY-MM-DD`（不 trim、不猜）：日历严格递增与窗口参数范围由
-// plan.SplitWindows 继续校验。
+// 日期只接受 `YYYY-MM-DD`（不 trim、不猜）：窗口参数范围由 plan.Normalize 校验；
+// 日历切窗与折边界归 core（window-lock 端点），本仓不再本地切窗
+// （ORCH-V27-WFA-SPLIT-SINGLE-SOURCE）。
 //
 // **隔离带必填**（V-27.P2）：`ParentWalkForwardRequest.Validate` 是唯一判据 ——
 // 缺 `purge_embargo`、两项皆 0、任一为负都在这里 400，且不展开任何子 run。

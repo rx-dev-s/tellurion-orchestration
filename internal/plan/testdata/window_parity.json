@@ -1,5 +1,5 @@
 {
-  "note": "跨仓切窗对拍基准：同一份日历与同一组 (train/test/step/purge/embargo)，orchestration internal/plan.SplitWindows 与 core pkg/backtest/walkforward.buildWindowsWithGap 必须逐折逐字段相同。本文件在两仓各有一份副本（内容逐字节一致）：改动任一侧的切窗口径或本文件，必须同批改两仓的副本，否则对侧用例会红。生成方式：以 core 实现为准（core 是窗锁与证据的裁定方）。",
+  "note": "跨仓折向量（ORCH-V27-WFA-SPLIT-SINGLE-SOURCE，2026-12-15 起）：orchestration 不再本地切窗，直接消费 core 锁定的折（OOSLock.Folds）；本文件作为 core 折边界的权威向量，calendar / cases / folds 与 core 侧副本保持一致（core 仍用其副本做切窗对拍）。改动折边界必须同批改两仓的 cases/folds，否则对侧用例会红。",
   "calendar": [
     "2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07",
     "2025-01-08", "2025-01-09", "2025-01-10", "2025-01-13",

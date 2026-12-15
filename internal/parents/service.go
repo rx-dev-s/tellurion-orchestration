@@ -54,18 +54,20 @@ type WindowLockSigner interface {
 	Sign(ctx context.Context, req run.WindowLockRequest) (run.WindowLockResponse, error)
 }
 
-// 窗锁相关的三类失败：装配缺失、签发方不可用/回执不可采信、以及「签发方切窗与
-// 本地不一致」。
+// 窗锁相关的三类失败：装配缺失、签发方不可用/回执不可采信、以及「签发回来的折集
+// 无法展开成自洽的子 run 窗口」。
 //
-// 最后一类是**版本/口径漂移**信号，不是调用方请求问题：core 与编排对同一份日历切出
-// 不同的折，说明两侧切窗实现已经分叉，继续跑只会产出锁不覆盖的结果。
+// 最后一类不是调用方请求问题：`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE` 之后切窗口径只有
+// core 一份，本仓不再切窗，children 直接由 `OOSLock.Folds` 派生。折集若不自洽
+// （折号不连续 / 边界倒置 / 测试段不晚于训练段 / 日期不是 `YYYY-MM-DD`），那是签发方
+// 违约——展开成子 run 只会产出覆盖不上锁的结果，所以响亮失败。
 //
 // ErrWindowLockRejected 是 core 明确拒绝这份计划（4xx）：那是调用方的参数语义问题
 // （例如 purge 吃掉训练窗），必须按 4xx 透传给调用方，不能折成 internal 500。
 var (
 	ErrWindowLockUnavailable = errors.New("parents: window lock is unavailable (signer not configured, issuer unreachable, or the reply is not a usable credential)")
 	ErrWindowLockRejected    = errors.New("parents: core rejected the walk-forward window-lock request")
-	ErrWindowLockMismatch    = errors.New("parents: core-issued window lock does not cover the locally split windows")
+	ErrWindowLockMismatch    = errors.New("parents: core-issued window lock folds cannot be expanded into a coherent set of child windows")
 )
 
 // Service 是父计划的提交 / 汇总入口。
@@ -116,11 +118,15 @@ func (s *Service) SubmitBatch(ctx context.Context, idempotencyKey string, req pl
 	return parent, created, err
 }
 
-// SubmitWalkForward 切窗口 → **取 core 签发的窗锁** → 写父记录 → 逐条入队子 run
-// （每窗 train / test 两条）。
+// SubmitWalkForward **取 core 签发的窗锁** → 从 `OOSLock.Folds` 派生 children →
+// 写父记录 → 逐条入队子 run（每折 train / test 两条）。
 //
 // days 是交易日历，由调用方提供（core QT-67 的只读端点可作来源）；本仓不自己
 // 造日历，也不直连 `market.*`。
+//
+// 单一来源（`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`）：children 直接由 core 锁定的折
+// （`OOSLock.Folds`）派生，本仓**不再切窗**。切窗的人自己给自己盖章没有约束力，
+// 所以「切窗」与「签发」都在 core，本仓只搬运折、展开成子 run。
 //
 // 锁与判据落在**父记录里**（`test_window_lock` / `oos_status` / `oos_valid`），
 // 与父行同一条 INSERT —— 不只在提交回执里活一次：异步路径跑完之后，读的人要能
@@ -131,27 +137,26 @@ func (s *Service) SubmitBatch(ctx context.Context, idempotencyKey string, req pl
 // 证据不可采信。签发是纯函数，重放同一份父作业会得到同一把锁（digest 逐字节一致），
 // 所以幂等重放也会重新签发一次，结果不变。
 func (s *Service) SubmitWalkForward(ctx context.Context, idempotencyKey string, base json.RawMessage, cfg plan.WindowConfig, days []time.Time) (*queue.ParentRecord, bool, error) {
-	// 先把「未提供」的默认值解析成生效值，再用**同一份** cfg 做计划、切窗与
-	// 签发：`min_train_days` 省略时是 0，签发端点对显式 0 按 AD-5 拒收；
-	// 若只把 0 交给签发方、自己用 Normalize 后的值切窗，父作业会在提交这一步
-	// 被 core 400 挡住（锁要盖的必须是即将执行的那组参数）。
+	// 先把「未提供」的默认值解析成生效值，再交给签发方：`min_train_days` 省略时
+	// 是 0，签发端点对显式 0 按 AD-5 拒收；锁要盖的必须是即将执行的那组参数。
 	normalized, err := cfg.Normalize()
 	if err != nil {
 		return nil, false, err
 	}
 	cfg = normalized
 
-	pp, err := plan.BuildWalkForwardPlan(base, cfg, days)
+	// 先签发、拿折：折是 children 的唯一来源（本仓不再切窗）。
+	lock, err := s.signWindowLock(ctx, cfg, days)
 	if err != nil {
 		return nil, false, err
 	}
-	// 与 pp 用同一份输入再切一次，专门用来与签发方对账（不重新解析请求、
-	// 不另算一遍默认值）：两次不一致就是 plan 包自己漂了，那也该在这里炸出来。
-	windows, err := plan.SplitWindows(days, cfg)
+	windows, err := windowsFromFolds(lock.Folds)
 	if err != nil {
-		return nil, false, err
+		// 折集不自洽 = 签发方违约，不是调用方的请求问题：展开成子 run 只会产出
+		// 覆盖不上锁的结果，所以在这里响亮失败（此时父行与子 run 都还没落）。
+		return nil, false, fmt.Errorf("%w: %v", ErrWindowLockMismatch, err)
 	}
-	lock, err := s.lockWindows(ctx, cfg, windows, days)
+	pp, err := plan.BuildWalkForwardPlanWindows(base, windows)
 	if err != nil {
 		return nil, false, err
 	}
@@ -159,16 +164,14 @@ func (s *Service) SubmitWalkForward(ctx context.Context, idempotencyKey string, 
 	return parent, created, err
 }
 
-// lockWindows 调签发方拿锁，并**逐折对照本地切出来的窗口**。
+// signWindowLock 调签发方拿锁。
 //
-// 对账为什么不可省：core 与我们各有一份切窗实现（它 `buildWindowsWithGap`、
-// 我们 `SplitWindows`）。两份实现今天同口径，但没有任何机制保证永远同口径；
-// 只要有一天分叉，「锁覆盖 A 折、我们跑了 B 折」就会静默成立 —— 报告上的
-// `locked` 印章与真相无关。对账把它变成一次响亮的失败。
+// 发的是**解析后的生效值**（不是原始 `*int`）：锁要盖的正是即将执行的那组参数，
+// nil 与显式默认值等价、指纹也应等价。
 //
-// 发给签发方的是**解析后的生效值**（不是原始 `*int`）：锁要盖的正是即将执行的
-// 那组参数，nil 与显式默认值在切窗上等价、指纹也应等价。
-func (s *Service) lockWindows(ctx context.Context, cfg plan.WindowConfig, windows []plan.Window, days []time.Time) (run.OOSLock, error) {
+// 不再做「本地切窗 vs 签发折」的对账：切窗口径只有 core 一份，children 直接由折
+// 派生，本地没有第二份可对；折的自洽性由 windowsFromFolds 在展开前校验。
+func (s *Service) signWindowLock(ctx context.Context, cfg plan.WindowConfig, days []time.Time) (run.OOSLock, error) {
 	if s.lock == nil {
 		return run.OOSLock{}, ErrWindowLockUnavailable
 	}
@@ -193,31 +196,58 @@ func (s *Service) lockWindows(ctx context.Context, cfg plan.WindowConfig, window
 		}
 		return run.OOSLock{}, fmt.Errorf("%w: %v", ErrWindowLockUnavailable, err)
 	}
-	if err := coversWindows(resp.TestWindowLock, windows); err != nil {
-		return run.OOSLock{}, fmt.Errorf("%w: %v", ErrWindowLockMismatch, err)
-	}
 	return resp.TestWindowLock, nil
 }
 
-// coversWindows 判断签发回来的折是否与本地窗口逐折一致（折号、四个边界日期）。
-func coversWindows(lock run.OOSLock, windows []plan.Window) error {
-	if len(lock.Folds) != len(windows) {
-		return fmt.Errorf("signed %d folds, locally split %d windows", len(lock.Folds), len(windows))
+// windowsFromFolds 把 core 签发的折折成 `plan.Window`：这是 children 的**唯一来源**
+// （`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`）。它只做形状搬运与自洽校验，不按日历重算。
+//
+// 仍要校验折集自洽：折号从 1 连续、四个边界都是 `YYYY-MM-DD`，且
+// `train_start <= train_end < test_start <= test_end`。签发方给出不自洽的折集，
+// 说明它违约（版本漂移 / 实现缺陷），继续展开只会产出锁覆盖不上的子 run。
+func windowsFromFolds(folds []run.LockedFold) ([]plan.Window, error) {
+	if len(folds) == 0 {
+		return nil, fmt.Errorf("the signed lock carries no folds")
 	}
-	for i, w := range windows {
-		got := lock.Folds[i]
-		want := run.LockedFold{
-			Fold:       w.Index,
-			TrainStart: w.TrainStart.Format(plan.DateLayout),
-			TrainEnd:   w.TrainEnd.Format(plan.DateLayout),
-			TestStart:  w.TestStart.Format(plan.DateLayout),
-			TestEnd:    w.TestEnd.Format(plan.DateLayout),
+	out := make([]plan.Window, len(folds))
+	for i, f := range folds {
+		if f.Fold != i+1 {
+			return nil, fmt.Errorf("fold %d has index %d, want %d (fold set is not contiguous)", i+1, f.Fold, i+1)
 		}
-		if got != want {
-			return fmt.Errorf("fold %d: signed %+v, locally %+v", i+1, got, want)
+		ts, err := time.Parse(plan.DateLayout, f.TrainStart)
+		if err != nil {
+			return nil, fmt.Errorf("fold %d train_start %q: %w", f.Fold, f.TrainStart, err)
+		}
+		te, err := time.Parse(plan.DateLayout, f.TrainEnd)
+		if err != nil {
+			return nil, fmt.Errorf("fold %d train_end %q: %w", f.Fold, f.TrainEnd, err)
+		}
+		vs, err := time.Parse(plan.DateLayout, f.TestStart)
+		if err != nil {
+			return nil, fmt.Errorf("fold %d test_start %q: %w", f.Fold, f.TestStart, err)
+		}
+		ve, err := time.Parse(plan.DateLayout, f.TestEnd)
+		if err != nil {
+			return nil, fmt.Errorf("fold %d test_end %q: %w", f.Fold, f.TestEnd, err)
+		}
+		if ts.After(te) {
+			return nil, fmt.Errorf("fold %d train range %s..%s is inverted", f.Fold, f.TrainStart, f.TrainEnd)
+		}
+		if !te.Before(vs) {
+			return nil, fmt.Errorf("fold %d test_start %s does not fall after train_end %s", f.Fold, f.TestStart, f.TrainEnd)
+		}
+		if vs.After(ve) {
+			return nil, fmt.Errorf("fold %d test range %s..%s is inverted", f.Fold, f.TestStart, f.TestEnd)
+		}
+		out[i] = plan.Window{
+			Index:      f.Fold,
+			TrainStart: ts,
+			TrainEnd:   te,
+			TestStart:  vs,
+			TestEnd:    ve,
 		}
 	}
-	return nil
+	return out, nil
 }
 
 // formatDays 把日历转成 wire 形状（`YYYY-MM-DD`，与 `plan.DateLayout` 同形）。

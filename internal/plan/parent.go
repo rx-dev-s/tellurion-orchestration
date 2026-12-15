@@ -9,7 +9,6 @@ package plan
 import (
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"tellurion-orchestration/internal/queue"
 )
@@ -43,9 +42,13 @@ func BuildBatchPlan(req BatchRequest) (ParentPlan, error) {
 	return ParentPlan{Kind: ParentBatch, Units: len(children), Children: children}, nil
 }
 
-// BuildWalkForwardPlan 切窗口并包成父计划。Units = 窗口数（= Children/2）。
-func BuildWalkForwardPlan(base json.RawMessage, cfg WindowConfig, days []time.Time) (ParentPlan, error) {
-	children, err := ExpandWalkForward(base, cfg, days)
+// BuildWalkForwardPlanWindows 用**已锁定的窗口**（core 签发的 `OOSLock.Folds`）
+// 包成父计划。Units = 窗口数（= Children/2）。
+//
+// 切窗归 core（`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`）：本函数只把锁定的折展开成子
+// run，不再接受日历与窗口参数——那会让编排重新变成第二个切窗实现。
+func BuildWalkForwardPlanWindows(base json.RawMessage, windows []Window) (ParentPlan, error) {
+	children, err := ExpandWalkForwardWindows(base, windows)
 	if err != nil {
 		return ParentPlan{}, err
 	}

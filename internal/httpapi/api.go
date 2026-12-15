@@ -683,7 +683,10 @@ func classify(err error) (int, string) {
 		// 「先跑起来、以后再补锁」—— 那会产出不能当样本外证据的报告。
 		return http.StatusServiceUnavailable, "window_lock_unavailable"
 	case errors.Is(err, parents.ErrWindowLockMismatch):
-		// core 与编排切窗分叉：两侧版本/口径漂移，读的人看到的锁不覆盖实际跑的折。
+		// core 签发的折集无法展开成自洽的子 run 窗口（折号不连续 / 边界倒置 /
+		// 日期非法）：这是签发方违约（版本漂移或实现缺陷），不是调用方的请求问题，
+		// 也不是「先跑起来、以后再补锁」能补救的。ORCH-V27-WFA-SPLIT-SINGLE-SOURCE
+		// 之后本地不再切窗，这条替换了旧的「本地折 vs 签发折分叉」语义。
 		return http.StatusInternalServerError, "window_lock_mismatch"
 	// V3 M0-01：协议主账的具名错误（词表见 docs/api-schema.md §2）。
 	// 顺序放在 409/400 通用分支之前：这些哨兵是对外承诺的 code，不能被

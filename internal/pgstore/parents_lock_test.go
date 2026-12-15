@@ -25,14 +25,14 @@ import (
 	"tellurion-orchestration/internal/queue"
 )
 
-// lockTestDays 返回 10 个连续交易日（切 3 窗用：train 3 + gap 2 + test 2）。
-func lockTestDays() []time.Time {
-	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	days := make([]time.Time, 10)
-	for i := range days {
-		days[i] = start.AddDate(0, 0, i)
+// parseDay 把 `YYYY-MM-DD` 解析成交易日（不加时区换算）。
+func parseDay(t *testing.T, raw string) time.Time {
+	t.Helper()
+	d, err := time.Parse(plan.DateLayout, raw)
+	if err != nil {
+		t.Fatalf("parse %q: %v", raw, err)
 	}
-	return days
+	return d
 }
 
 func windowLockFixture(t *testing.T) run.OOSLock {
@@ -54,10 +54,21 @@ func TestParentWindowLockRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	parents := store.Parents()
 
-	pp, err := plan.BuildWalkForwardPlan(json.RawMessage(`{"run_id":"run-1"}`),
-		plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: 1, EmbargoDays: 1}, lockTestDays())
+	// 锁与父计划用同一份折：children 由 core 锁定的折派生（不再本地切窗）。
+	lock := windowLockFixture(t)
+	windows := make([]plan.Window, len(lock.Folds))
+	for i, f := range lock.Folds {
+		windows[i] = plan.Window{
+			Index:      f.Fold,
+			TrainStart: parseDay(t, f.TrainStart),
+			TrainEnd:   parseDay(t, f.TrainEnd),
+			TestStart:  parseDay(t, f.TestStart),
+			TestEnd:    parseDay(t, f.TestEnd),
+		}
+	}
+	pp, err := plan.BuildWalkForwardPlanWindows(json.RawMessage(`{"run_id":"run-1"}`), windows)
 	if err != nil {
-		t.Fatalf("BuildWalkForwardPlan: %v", err)
+		t.Fatalf("BuildWalkForwardPlanWindows: %v", err)
 	}
 	canonical, err := pp.Canonical()
 	if err != nil {
@@ -69,7 +80,6 @@ func TestParentWindowLockRoundTrip(t *testing.T) {
 	}
 	counts := pp.PendingCounts()
 
-	lock := windowLockFixture(t)
 	raw, err := json.Marshal(lock)
 	if err != nil {
 		t.Fatal(err)

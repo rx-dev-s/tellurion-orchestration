@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
 	"testing"
 	"time"
 
@@ -25,10 +24,6 @@ const walkForwardBase = `{
 	"strategy_params": {"lookback": 20}
 }`
 
-// wfConfig 带 2 个交易日的隔离带（purge 1 + embargo 1）：V-27.P2 起切窗必须留 gap，
-// 不带隔离带的配置连 Normalize 都过不去（见 TestSplitWindowsRejectsBadInput/zero gap）。
-var wfConfig = plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: 1, EmbargoDays: 1}
-
 // tradingDays 造一段连续「交易日」（本包不判断节假日：日历由 data 服务给）。
 func tradingDays(n int) []time.Time {
 	start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -39,12 +34,23 @@ func tradingDays(n int) []time.Time {
 	return out
 }
 
+// wfWindows 是共享套件的固定窗口夹具：10 个交易日、train 3 / purge 1 / embargo 1 /
+// test 2 ⇒ 2 个完整窗口。切窗现在归 core（ORCH-V27-WFA-SPLIT-SINGLE-SOURCE），
+// 这里**显式给出窗口边界**而不是本地推算——展开只搬运窗口，不切窗。
+func wfWindows() []plan.Window {
+	days := tradingDays(10)
+	return []plan.Window{
+		{Index: 1, TrainStart: days[0], TrainEnd: days[1], TestStart: days[4], TestEnd: days[5]},
+		{Index: 2, TrainStart: days[2], TrainEnd: days[3], TestStart: days[6], TestEnd: days[7]},
+	}
+}
+
 // wfParent 是共享套件的父计划夹具：与 Plan 用的是同一次展开。
 func wfParent(t *testing.T) plan.ParentPlan {
 	t.Helper()
-	pp, err := plan.BuildWalkForwardPlan(json.RawMessage(walkForwardBase), wfConfig, tradingDays(10))
+	pp, err := plan.BuildWalkForwardPlanWindows(json.RawMessage(walkForwardBase), wfWindows())
 	if err != nil {
-		t.Fatalf("BuildWalkForwardPlan: %v", err)
+		t.Fatalf("BuildWalkForwardPlanWindows: %v", err)
 	}
 	return pp
 }
@@ -96,39 +102,7 @@ func TestWalkForwardSatisfiesSharedPlanSuite(t *testing.T) {
 	plansuite.Run(t, walkForwardSubject())
 }
 
-func TestSplitWindowsExactBoundaries(t *testing.T) {
-	days := tradingDays(10)
-	windows, err := plan.SplitWindows(days, wfConfig)
-	if err != nil {
-		t.Fatalf("SplitWindows: %v", err)
-	}
-	// start=0,2；start=4 时 4+7 > 10，不再生成。每窗跨度 = train 3 + gap 2 + test 2，
-	// 其中 purge 1 从训练段尾部切除（train_end 比原训练段末尾早 1 天）、embargo 1
-	// 让测试段再往后空 1 天 —— 与 core 的 buildWindowsWithGap 逐折一致。
-	if len(windows) != 2 {
-		t.Fatalf("windows = %d, want 2", len(windows))
-	}
-	want := []struct {
-		trainStart, trainEnd, testStart, testEnd int
-	}{
-		{0, 1, 4, 5},
-		{2, 3, 6, 7},
-	}
-	for i, w := range want {
-		win := windows[i]
-		if win.Index != i+1 {
-			t.Fatalf("window %d index = %d", i+1, win.Index)
-		}
-		if !win.TrainStart.Equal(days[w.trainStart]) || !win.TrainEnd.Equal(days[w.trainEnd]) {
-			t.Fatalf("window %d train = %s..%s", i+1, win.TrainStart, win.TrainEnd)
-		}
-		if !win.TestStart.Equal(days[w.testStart]) || !win.TestEnd.Equal(days[w.testEnd]) {
-			t.Fatalf("window %d test = %s..%s", i+1, win.TestStart, win.TestEnd)
-		}
-	}
-}
-
-func TestSplitWindowsMinTrainDefaultsToHalf(t *testing.T) {
+func TestNormalizeMinTrainDefaultsToHalf(t *testing.T) {
 	cfg, err := (plan.WindowConfig{TrainDays: 4, TestDays: 2, StepDays: 2, PurgeDays: 1}).Normalize()
 	if err != nil {
 		t.Fatalf("Normalize: %v", err)
@@ -141,48 +115,32 @@ func TestSplitWindowsMinTrainDefaultsToHalf(t *testing.T) {
 	}
 }
 
-func TestSplitWindowsHugeStepDoesNotOverflow(t *testing.T) {
-	windows, err := plan.SplitWindows(tradingDays(10), plan.WindowConfig{
-		TrainDays: 3,
-		TestDays:  2,
-		StepDays:  math.MaxInt,
-		PurgeDays: 1,
-	})
-	if err != nil {
-		t.Fatalf("SplitWindows: %v", err)
-	}
-	if len(windows) != 1 {
-		t.Fatalf("windows = %d, want 1（step 超过日历长度只产生一个窗口）", len(windows))
-	}
-}
-
-func TestSplitWindowsRejectsBadInput(t *testing.T) {
+// TestNormalizeRejectsBadInput 覆盖**仍在本地**的窗口参数校验（Normalize）：这些
+// 判据在签发前跑，坏参数不会走到 core。日历自身的校验（严格递增、交易日不足）
+// 已随切窗一起归 core（ORCH-V27-WFA-SPLIT-SINGLE-SOURCE），不再在本仓断言。
+func TestNormalizeRejectsBadInput(t *testing.T) {
 	cases := []struct {
 		name string
-		days []time.Time
 		cfg  plan.WindowConfig
 	}{
-		{"zero step", tradingDays(10), plan.WindowConfig{TrainDays: 3, TestDays: 2, PurgeDays: 1}},
-		{"zero gap", tradingDays(10), plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2}},
-		{"negative gap", tradingDays(10), plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: -1}},
-		{"purge eats train", tradingDays(10), plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: 3}},
-		{"insufficient days", tradingDays(4), wfConfig},
-		{"unsorted calendar", []time.Time{tradingDays(2)[1], tradingDays(2)[0]}, plan.WindowConfig{TrainDays: 1, TestDays: 1, StepDays: 1, PurgeDays: 1}},
-		{"duplicate calendar", []time.Time{tradingDays(1)[0], tradingDays(1)[0]}, plan.WindowConfig{TrainDays: 1, TestDays: 1, StepDays: 1, PurgeDays: 1}},
+		{"zero step", plan.WindowConfig{TrainDays: 3, TestDays: 2, PurgeDays: 1}},
+		{"zero gap", plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2}},
+		{"negative gap", plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: -1}},
+		{"purge eats train", plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: 3}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if _, err := plan.SplitWindows(c.days, c.cfg); !errors.Is(err, plan.ErrInvalidRequest) {
-				t.Fatalf("SplitWindows = %v, want ErrInvalidRequest", err)
+			if _, err := c.cfg.Normalize(); !errors.Is(err, plan.ErrInvalidRequest) {
+				t.Fatalf("Normalize = %v, want ErrInvalidRequest", err)
 			}
 		})
 	}
 }
 
 func TestExpandWalkForwardDerivesDatesOnly(t *testing.T) {
-	children, err := plan.ExpandWalkForward(json.RawMessage(walkForwardBase), wfConfig, tradingDays(10))
+	children, err := plan.ExpandWalkForwardWindows(json.RawMessage(walkForwardBase), wfWindows())
 	if err != nil {
-		t.Fatalf("ExpandWalkForward: %v", err)
+		t.Fatalf("ExpandWalkForwardWindows: %v", err)
 	}
 	if len(children) != 4 {
 		t.Fatalf("children = %d, want 4（2 窗 × 2 段）", len(children))
@@ -324,8 +282,8 @@ func TestResolveStatusRejectsEmptyPlan(t *testing.T) {
 
 func TestWindowConfigDoesNotMutateCaller(t *testing.T) {
 	cfg := plan.WindowConfig{TrainDays: 4, TestDays: 2, StepDays: 2, PurgeDays: 1}
-	if _, err := plan.SplitWindows(tradingDays(10), cfg); err != nil {
-		t.Fatalf("SplitWindows: %v", err)
+	if _, err := cfg.Normalize(); err != nil {
+		t.Fatalf("Normalize: %v", err)
 	}
 	if cfg.MinTrainDays != 0 {
 		t.Fatalf("caller's config was mutated: MinTrainDays = %d", cfg.MinTrainDays)
