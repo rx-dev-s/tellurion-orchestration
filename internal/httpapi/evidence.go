@@ -9,7 +9,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"tellurion-orchestration/internal/queue"
@@ -147,5 +150,124 @@ func (s *Server) serveEvidenceAttempts(w http.ResponseWriter, r *http.Request, r
 		RunID:        runID,
 		Attempts:     views,
 		Registration: s.registrationOf(r.Context(), job.ID, job.ParentJobID),
+	})
+}
+
+// premarketEvidencePayload 是 `kind=premarket_job` 载荷里读回面用到的字段
+// （形状唯一真相仍是 `queue.validatePremarketJobPayload`，本结构只解码、不复刻校验）。
+type premarketEvidencePayload struct {
+	JobKind               string  `json:"job_kind"`
+	TradingDay            string  `json:"trading_day"`
+	TriggeredAt           string  `json:"triggered_at"`
+	Conclusion            string  `json:"conclusion"`
+	Reason                string  `json:"reason"`
+	Applied               bool    `json:"applied"`
+	Posture               string  `json:"posture"`
+	CapMultiplier         float64 `json:"cap_multiplier"`
+	ThresholdSetVersion   string  `json:"threshold_set_version"`
+	PostMaxPositionWeight float64 `json:"post_max_position_weight"`
+}
+
+// premarketDegradationView 是 degraded 结论附带的 core 保守降级决策。
+type premarketDegradationView struct {
+	Applied               bool    `json:"applied"`
+	Posture               string  `json:"posture"`
+	CapMultiplier         float64 `json:"cap_multiplier"`
+	ThresholdSetVersion   string  `json:"threshold_set_version"`
+	PostMaxPositionWeight float64 `json:"post_max_position_weight"`
+}
+
+// premarketEvidenceView 是 `GET /api/runs/premarket/{trading_day}` 的响应体。
+//
+// 三态沿用写入侧词表（healthy / degraded / failed），不另造一套「正常 / 异常」：
+// 读回面若把 failed 折成「无数据」，运维会以为作业没跑过。
+type premarketEvidenceView struct {
+	TradingDay  string                    `json:"trading_day"`
+	JobID       string                    `json:"job_id"`
+	JobKind     string                    `json:"job_kind"`
+	Conclusion  string                    `json:"conclusion"`
+	TriggeredAt string                    `json:"triggered_at"`
+	Reason      string                    `json:"reason"`
+	EvidenceID  string                    `json:"evidence_id"`
+	PayloadHash string                    `json:"payload_hash"`
+	RecordedAt  *time.Time                `json:"recorded_at"`
+	Degradation *premarketDegradationView `json:"degradation,omitempty"`
+}
+
+// servePremarketEvidence 见 docs/api-schema.md §1「盘前作业（V32 P3）」与 §2：
+// 按 `trading_day` 读 `run.run_evidence` 里 `kind=premarket_job` 的那一行。
+//
+// 复用 `EvidenceStore.ListEvidenceBySubject`（主体 `premarket_job` + 幂等键
+// `preopen:<day>`），不新造存储；未知交易日 ⇒ 404 `premarket_not_found`
+// （「没记过」是事实，不与三态结论混为一谈）。
+func (s *Server) servePremarketEvidence(w http.ResponseWriter, r *http.Request) {
+	day := strings.TrimSpace(r.PathValue("trading_day"))
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		writeInvalidParams(w, fmt.Errorf("trading_day must be YYYY-MM-DD, got %q", day))
+		return
+	}
+	jobID := queue.PremarketJobID(day)
+	rows, err := s.evidence.ListEvidenceBySubject(r.Context(), queue.SubjectKindPremarketJob, jobID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if len(rows) == 0 {
+		writeJSON(w, http.StatusNotFound, errorBody{
+			Error: "no premarket evidence recorded for " + day,
+			Code:  "premarket_not_found",
+		})
+		return
+	}
+	// 幂等契约保证同一交易日只有一行；若真出现多行（外部直写 / 迁移残留），
+	// 读最新一行而不是把两条结论折成一条——覆盖会抹掉先前的审计事实。
+	rec := rows[len(rows)-1]
+	var payload premarketEvidencePayload
+	if err := json.Unmarshal(rec.Payload, &payload); err != nil {
+		writePremarketUnreadable(w, day, err)
+		return
+	}
+	if payload.TradingDay != day || payload.JobKind != "preopen" {
+		writePremarketUnreadable(w, day, fmt.Errorf(
+			"payload coordinates (job_kind=%q, trading_day=%q) do not match the requested day",
+			payload.JobKind, payload.TradingDay))
+		return
+	}
+	switch payload.Conclusion {
+	case queue.PreOpenConclusionHealthy, queue.PreOpenConclusionDegraded, queue.PreOpenConclusionFailed:
+	default:
+		writePremarketUnreadable(w, day, fmt.Errorf("unknown conclusion %q", payload.Conclusion))
+		return
+	}
+	view := premarketEvidenceView{
+		TradingDay:  payload.TradingDay,
+		JobID:       jobID,
+		JobKind:     payload.JobKind,
+		Conclusion:  payload.Conclusion,
+		TriggeredAt: payload.TriggeredAt,
+		Reason:      payload.Reason,
+		EvidenceID:  rec.EvidenceID,
+		PayloadHash: rec.PayloadHash,
+		RecordedAt:  timePtr(rec.CreatedAt),
+	}
+	if payload.Conclusion == queue.PreOpenConclusionDegraded {
+		view.Degradation = &premarketDegradationView{
+			Applied:               payload.Applied,
+			Posture:               payload.Posture,
+			CapMultiplier:         payload.CapMultiplier,
+			ThresholdSetVersion:   payload.ThresholdSetVersion,
+			PostMaxPositionWeight: payload.PostMaxPositionWeight,
+		}
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// writePremarketUnreadable 是「行在、但读不出来」的 500：账本里的行坏了，
+// 不得猜它大概说了什么（与 monitor / revalidation 的 unreadable 同一条纪律）。
+func writePremarketUnreadable(w http.ResponseWriter, day string, err error) {
+	log.Printf("httpapi: premarket evidence for %s is unreadable: %v", day, err)
+	writeJSON(w, http.StatusInternalServerError, errorBody{
+		Error: "premarket evidence payload is unreadable",
+		Code:  "premarket_evidence_unreadable",
 	})
 }

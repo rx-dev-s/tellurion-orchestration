@@ -191,6 +191,8 @@ func TestPolicyCoversAllRoutesAsService(t *testing.T) {
 		{http.MethodPost, "/api/runs/replays", "POST /api/runs/replays"},
 		{http.MethodPost, "/api/runs/jobs/x/artifacts", "POST /api/runs/jobs/{id}/artifacts"},
 		{http.MethodPost, "/api/runs/jobs/x/correlation-evidence", "POST /api/runs/jobs/{id}/correlation-evidence"},
+		// ORCH-V32-P3-PREMARKET-READBACK：盘前结论证据的只读面。
+		{http.MethodGet, "/api/runs/premarket/2026-12-17", "GET /api/runs/premarket/{trading_day}"},
 		// B1：报告类证据的两个写入口（漏登记 ⇒ 生产全闸 403，证据写不进账本）。
 		{http.MethodPost, "/api/runs/jobs/x/shadow-comparison", "POST /api/runs/jobs/{id}/shadow-comparison"},
 		{http.MethodPost, "/api/runs/jobs/x/oos-evidence", "POST /api/runs/jobs/{id}/oos-evidence"},
