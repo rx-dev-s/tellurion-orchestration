@@ -277,15 +277,11 @@ func (s *Server) listResearchTrials(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	count := 0
-	if len(trials) > 0 {
-		count = 0
-		seen := make(map[string]struct{}, len(trials))
-		for _, t := range trials {
-			seen[t.TrialID] = struct{}{}
-		}
-		count = len(seen)
+	seen := make(map[string]struct{}, len(trials))
+	for _, t := range trials {
+		seen[t.TrialID] = struct{}{}
 	}
+	count := len(seen)
 	ref := research.ProtocolRef{ProtocolID: id, Version: version}
 	if len(trials) > 0 {
 		ref.ContentHash = trials[0].ProtocolHash
