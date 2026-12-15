@@ -121,6 +121,14 @@ const (
 	// 「预注册」不在这一行里证明：`protocol_ref` 必须在 `run.research_protocols` 中
 	// 读得回（写入侧的闸在 `internal/modeleval`），本表只装结论（设计 D-3 / D-7）。
 	EvidenceKindModelEvaluation EvidenceKind = "model_evaluation"
+	// EvidenceKindPremarketJob 是盘前固定时点作业的**结论证据**（E-V32-2 / I-V32.P3）：
+	// 一行记 `trading_day` / 触发时点 / 结论三态（healthy / degraded / failed）/ 原因，
+	// 缺数据降级时附 core 返回的保守上限决策。
+	//
+	// 主体是**盘前作业本身**（`subject_kind=premarket_job`、`subject_id=<幂等键>`），
+	// 不是某条 backtest run —— 盘前作业独立于任何回测 run，挂到某个 run 上会伪造出
+	// 一条不相干的主体关系（与五维快照 / 触发同一条纪律）。审计只写这一本账。
+	EvidenceKindPremarketJob EvidenceKind = "premarket_job"
 )
 
 // 证据主体类型。加这两维之前，主体只能由 `run_id` 表达（隐含 = run）；
@@ -135,6 +143,10 @@ const (
 	// 且该行**不得**带 `run_id`（五维快照按定义 + 周期查，不挂在某条 run 上）。
 	// 今天只有 `kind=actual_vs_expected` 用它。
 	SubjectKindDefinition = "definition"
+	// SubjectKindPremarketJob 是盘前作业：`subject_id` 是作业幂等键
+	// （`(job_kind=preopen, trading_day)` 的派生键），且该行**不得**带 `run_id`
+	// ——盘前结论独立于任何回测 run。今天只有 `kind=premarket_job` 用它。
+	SubjectKindPremarketJob = "premarket_job"
 )
 
 // EvidenceRecord 是 `run.run_evidence` 的一行。
@@ -276,6 +288,9 @@ func prepareEvidenceSubject(rec *EvidenceRecord) error {
 		case EvidenceKindModelEvaluation:
 			return fmt.Errorf("%w: %s evidence requires subject_kind=%q and subject_id (= definition_hash)",
 				ErrInvalidInput, rec.Kind, SubjectKindDefinition)
+		case EvidenceKindPremarketJob:
+			return fmt.Errorf("%w: %s evidence requires subject_kind=%q and subject_id (= idempotency key)",
+				ErrInvalidInput, rec.Kind, SubjectKindPremarketJob)
 		}
 		if runID == "" {
 			return fmt.Errorf("%w: run_id is required", ErrInvalidInput)
@@ -302,6 +317,9 @@ func prepareEvidenceSubject(rec *EvidenceRecord) error {
 		if rec.Kind == EvidenceKindModelEvaluation {
 			return fmt.Errorf("%w: kind %q requires subject_kind=%q, got %q", ErrInvalidInput, rec.Kind, SubjectKindDefinition, kind)
 		}
+		if rec.Kind == EvidenceKindPremarketJob {
+			return fmt.Errorf("%w: kind %q requires subject_kind=%q, got %q", ErrInvalidInput, rec.Kind, SubjectKindPremarketJob, kind)
+		}
 		if runID == "" {
 			runID = id
 		}
@@ -326,6 +344,16 @@ func prepareEvidenceSubject(rec *EvidenceRecord) error {
 		}
 		if runID != "" {
 			return fmt.Errorf("%w: definition-subject evidence must not carry run_id %q (its subject is a strategy definition)",
+				ErrInvalidInput, runID)
+		}
+		rec.SubjectKind, rec.SubjectID, rec.RunID = kind, id, ""
+	case SubjectKindPremarketJob:
+		if rec.Kind != EvidenceKindPremarketJob {
+			return fmt.Errorf("%w: subject_kind %q requires kind=%q, got %q",
+				ErrInvalidInput, kind, EvidenceKindPremarketJob, rec.Kind)
+		}
+		if runID != "" {
+			return fmt.Errorf("%w: premarket_job-subject evidence must not carry run_id %q (its subject is the preopen job)",
 				ErrInvalidInput, runID)
 		}
 		rec.SubjectKind, rec.SubjectID, rec.RunID = kind, id, ""
@@ -368,6 +396,8 @@ func validateEvidencePayload(rec *EvidenceRecord, obj map[string]json.RawMessage
 		return validateRevalidationTriggerPayload(rec.SubjectID, rec.Payload)
 	case EvidenceKindModelEvaluation:
 		return validateModelEvaluationPayload(rec.SubjectID, rec.Payload)
+	case EvidenceKindPremarketJob:
+		return validatePremarketJobPayload(rec.SubjectID, obj)
 	default:
 		return fmt.Errorf("%w: unknown evidence kind %q", ErrInvalidInput, rec.Kind)
 	}

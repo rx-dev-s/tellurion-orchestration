@@ -196,6 +196,19 @@ func run() error {
 			"五维监控调度配置 JSON 文件（空 = 不启动调度触发；非空但无 CORE_PAPER_URL ⇒ 拒绝启动）")
 		monitorTick = flag.Duration("monitor-tick", time.Minute,
 			"五维监控 tick 间隔（<=0 取 1m；去重靠 (definition_hash, period) 幂等键，不靠 tick 频率）")
+		// ORCH-V32-P3-PREMARKET-JOB：盘前固定时点作业（默认关闭）。
+		preopenEnabled = flag.Bool("preopen-enabled", envBool("PREOPEN_ENABLED", false),
+			"盘前固定时点作业开关（默认关闭；启用需 CORE_BACKTEST_URL + DATA_URL）")
+		preopenBeforeOpen = flag.Duration("preopen-before-open", 30*time.Minute,
+			"盘前时点 = 开盘前该提前量")
+		preopenOpenTime = flag.String("preopen-open-time", "09:30",
+			"开盘时刻 HH:MM（按 preopen-zone 解释）")
+		preopenZone = flag.String("preopen-zone", "Asia/Shanghai",
+			"盘前作业时区")
+		preopenTick = flag.Duration("preopen-tick", time.Minute,
+			"盘前作业 tick 间隔（去重靠交易日幂等键，不靠 tick 频率）")
+		preopenMissingInputs = flag.String("preopen-missing-inputs", os.Getenv("PREOPEN_MISSING_INPUTS"),
+			"静态数据可用性探针：逗号分隔的当日缺失项（空 = 视为数据齐备；真实探针 🔶 未接线）")
 	)
 	flag.Parse()
 
@@ -456,6 +469,46 @@ func run() error {
 			len(schedules), *monitorScheduleFile, *monitorTick)
 	}
 
+	// ORCH-V32-P3-PREMARKET-JOB：盘前固定时点作业。默认关闭；启用需要交易日历
+	// （DATA_URL）与 core 的盘前降级入口（CORE_BACKTEST_URL），任一缺失即拒绝启动
+	// （「作业在跑但调不到降级入口」比不跑更糟）。数据可用性探针今天是静态占位
+	// （-preopen-missing-inputs），真实探针 🔶 未接线。
+	if *preopenEnabled {
+		if calendar == nil {
+			return fmt.Errorf("-preopen-enabled requires DATA_URL (trading calendar for the trading day)")
+		}
+		if strings.TrimSpace(*coreBacktestURL) == "" {
+			return fmt.Errorf("-preopen-enabled requires CORE_BACKTEST_URL (the /api/risk/overnight_degrade entry)")
+		}
+		preopenClient, err := queue.NewHTTPPreOpenClient(*coreBacktestURL, *coreToken)
+		if err != nil {
+			return fmt.Errorf("preopen client: %w", err)
+		}
+		zone, err := time.LoadLocation(*preopenZone)
+		if err != nil {
+			return fmt.Errorf("preopen zone %q: %w", *preopenZone, err)
+		}
+		preopen, err := queue.NewPreOpenScheduler(
+			calendar,
+			preopenClient,
+			queue.StaticPreOpenProbe{Missing: parseCSVList(*preopenMissingInputs)},
+			deps.Evidence,
+			queue.PreOpenOptions{
+				Zone:       zone,
+				OpenTime:   *preopenOpenTime,
+				BeforeOpen: *preopenBeforeOpen,
+				Alarm:      logSkillAlarm{},
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("preopen scheduler: %w", err)
+		}
+		go preopen.Run(ctx, *preopenTick)
+		log.Printf("preopen scheduler: enabled (open %s %s, before %s, tick %s); "+
+			"data-availability probe is a static placeholder (🔶 real probe unwired)",
+			*preopenOpenTime, *preopenZone, *preopenBeforeOpen, *preopenTick)
+	}
+
 	// worker 打活面的两条能力断言（X5c）。放在监听之前：带着「以为会按内核
 	// 派活 / 以为会写回父汇总」的进程启动，错误只会在第一次领取 / 第一次上报
 	// 时才现形，而那时已经有运行中的行了。
@@ -569,6 +622,17 @@ func researchCalendar(dataURL, dataToken string) (research.CalendarSource, error
 		return nil, fmt.Errorf("research calendar: %w", err)
 	}
 	return cal, nil
+}
+
+// parseCSVList 把逗号分隔的配置项拆成非空去空白的列表（盘前静态探针用）。
+func parseCSVList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // skillSubmitTimeout 覆盖 coreskill.DefaultTimeout（30s）的生产取值。
