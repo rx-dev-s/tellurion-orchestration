@@ -207,8 +207,10 @@ func run() error {
 			"盘前作业时区")
 		preopenTick = flag.Duration("preopen-tick", time.Minute,
 			"盘前作业 tick 间隔（去重靠交易日幂等键，不靠 tick 频率）")
-		preopenMissingInputs = flag.String("preopen-missing-inputs", os.Getenv("PREOPEN_MISSING_INPUTS"),
-			"静态数据可用性探针：逗号分隔的当日缺失项（空 = 视为数据齐备；真实探针 🔶 未接线）")
+		preopenProbeSymbols = flag.String("preopen-probe-symbols", os.Getenv("PREOPEN_PROBE_SYMBOLS"),
+			"真实数据可用性探针要检查的标的（逗号分隔；-preopen-enabled 时必填，探针按它们查 data 的批量日线）")
+		preopenProbeLookback = flag.Int("preopen-probe-lookback-days", 10,
+			"探针行情回看窗口（自然日；至少覆盖到上一个交易日）")
 	)
 	flag.Parse()
 
@@ -470,15 +472,28 @@ func run() error {
 	}
 
 	// ORCH-V32-P3-PREMARKET-JOB：盘前固定时点作业。默认关闭；启用需要交易日历
-	// （DATA_URL）与 core 的盘前降级入口（CORE_BACKTEST_URL），任一缺失即拒绝启动
-	// （「作业在跑但调不到降级入口」比不跑更糟）。数据可用性探针今天是静态占位
-	// （-preopen-missing-inputs），真实探针 🔶 未接线。
+	// （DATA_URL）、core 的盘前降级入口（CORE_BACKTEST_URL）与探针标的
+	// （-preopen-probe-symbols），任一缺失即拒绝启动（「作业在跑但调不到降级入口」
+	// 比不跑更糟；没有标的就假装「数据齐备」则更糟）。数据可用性探针读 data 的
+	// 交易日历与批量日线；真实环境 (真 core + 真 PG + 真 data) 端到端 🔶 未跑。
 	if *preopenEnabled {
 		if calendar == nil {
 			return fmt.Errorf("-preopen-enabled requires DATA_URL (trading calendar for the trading day)")
 		}
 		if strings.TrimSpace(*coreBacktestURL) == "" {
 			return fmt.Errorf("-preopen-enabled requires CORE_BACKTEST_URL (the /api/risk/overnight_degrade entry)")
+		}
+		symbols := parseCSVList(*preopenProbeSymbols)
+		if len(symbols) == 0 {
+			return fmt.Errorf("-preopen-enabled requires -preopen-probe-symbols: " +
+				"真实探针没有标的就判不了数据是否齐备（拒绝用静态占位冒充探明）")
+		}
+		probe, err := queue.NewHTTPPreOpenProbe(*dataURL, *dataToken, queue.PreOpenProbeOptions{
+			Symbols:      symbols,
+			LookbackDays: *preopenProbeLookback,
+		})
+		if err != nil {
+			return fmt.Errorf("preopen probe: %w", err)
 		}
 		preopenClient, err := queue.NewHTTPPreOpenClient(*coreBacktestURL, *coreToken)
 		if err != nil {
@@ -491,7 +506,7 @@ func run() error {
 		preopen, err := queue.NewPreOpenScheduler(
 			calendar,
 			preopenClient,
-			queue.StaticPreOpenProbe{Missing: parseCSVList(*preopenMissingInputs)},
+			probe,
 			deps.Evidence,
 			queue.PreOpenOptions{
 				Zone:       zone,
@@ -505,8 +520,10 @@ func run() error {
 		}
 		go preopen.Run(ctx, *preopenTick)
 		log.Printf("preopen scheduler: enabled (open %s %s, before %s, tick %s); "+
-			"data-availability probe is a static placeholder (🔶 real probe unwired)",
-			*preopenOpenTime, *preopenZone, *preopenBeforeOpen, *preopenTick)
+			"data-availability probe checks %d symbol(s) over %d day(s) via DATA_URL "+
+			"(true-stack end-to-end is 🔶 unverified)",
+			*preopenOpenTime, *preopenZone, *preopenBeforeOpen, *preopenTick,
+			len(symbols), *preopenProbeLookback)
 	}
 
 	// worker 打活面的两条能力断言（X5c）。放在监听之前：带着「以为会按内核
@@ -624,7 +641,7 @@ func researchCalendar(dataURL, dataToken string) (research.CalendarSource, error
 	return cal, nil
 }
 
-// parseCSVList 把逗号分隔的配置项拆成非空去空白的列表（盘前静态探针用）。
+// parseCSVList 把逗号分隔的配置项拆成非空去空白的列表（盘前探针标的使用）。
 func parseCSVList(v string) []string {
 	var out []string
 	for _, p := range strings.Split(v, ",") {

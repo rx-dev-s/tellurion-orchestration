@@ -468,6 +468,41 @@ verified-by: `ORCH-V3-M3B-MONITOR-SCHEDULE`（2026-12-08：新增 §15 —— �
 - 未知 run → 404 `job_not_found`；未装配证据门 → 本子资源不注册（404）。
 - 同一类有多行时取**最后一条**（账本只追加，最后一条是最新结论），不把两次结论拼成一条。
 
+### 盘前作业（V32 P3，2026-12-16；读回面同日）
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/runs/premarket/{trading_day}` | 读回某个交易日的盘前结论证据（三态 + 触发时点 + 原因）；真相 = `run.run_evidence` 的 `kind=premarket_job` 行 |
+
+**响应形状**（200）：
+
+```json
+{
+  "trading_day": "2026-12-17",
+  "job_id": "preopen:2026-12-17",
+  "job_kind": "preopen",
+  "conclusion": "degraded",
+  "triggered_at": "2026-12-17T01:10:00Z",
+  "reason": "conservative degrade applied from core entry",
+  "evidence_id": "…",
+  "payload_hash": "…64 hex…",
+  "recorded_at": "2026-12-17T01:10:00Z",
+  "degradation": {
+    "applied": true,
+    "posture": "degrade",
+    "cap_multiplier": 0.4,
+    "threshold_set_version": "tsv-1",
+    "post_max_position_weight": 0.04
+  }
+}
+```
+
+- `conclusion` 与写入侧同一词表：`healthy`（数据齐备）/ `degraded`（缺数据，已按 core 入口降级）/ `failed`（判不了且降不了）。`degradation` 只在 `degraded` 时出现。
+- `trading_day` 必须 `YYYY-MM-DD`，否则 400 `invalid_params`。
+- 该交易日没有证据行 ⇒ 404 `premarket_not_found`（作业没跑过 / 未到盘前时点）；行存在但载荷读不出 ⇒ 500 `premarket_evidence_unreadable`。
+- 幂等：写侧按 `(job_kind=preopen, trading_day)` 去重（主体 `preopen:<trading_day>`），重放后读回同一行、同一 `evidence_id`，不产生第二行。
+- 鉴权：`service` 角色（全量 R5）。
+
 ### port（给内核用，不是 HTTP）
 
 `JobQueue` / `WorkerRegistry` 的**方法集、签名、错误语义**见 [`ARCHITECTURE.md`](ARCHITECTURE.md) §9.2；本文件不重复，避免两份签名漂移。
@@ -487,6 +522,8 @@ verified-by: `ORCH-V3-M3B-MONITOR-SCHEDULE`（2026-12-08：新增 §15 —— �
 | `idempotency_conflict` | 409 | 同键 + 不同 `request_hash`（job）/ 不同 `plan_hash`（父作业） | 换键或确认意图；**不得**静默复用旧 job |
 | `job_not_found` | 404 | `GET`/`DELETE` 未知 run id | 不重试 |
 | `parent_not_found` | 404 | 未知 `parent_job_id`（batch / walkforward 共用） | 不重试 |
+| `premarket_not_found` | 404 | 盘前读回：该 `trading_day` 没有 `kind=premarket_job` 证据行（作业没跑过 / 未到盘前时点） | 核对交易日与 `-preopen-enabled`；等作业跑过再读，不重试读取 |
+| `premarket_evidence_unreadable` | 500 | 盘前读回：证据行存在但载荷无法解码 / 坐标与请求日不符 / 结论不在三态词表（账本完整性破坏） | 告警并查账本；不得猜结论，不得当成 `failed` 或 `healthy` |
 | `worker_not_found` | 404 | 心跳 / 领取 / `drain` 未知 worker | 不重试 |
 | `worker_draining` | 409 | `draining` / `offline` worker 领取新活 | 停止领取；等 `offline` 回收或换 worker |
 | `lease_lost` | 409 | 续租 / 上报时租约已过期、已被回收或行已终态 | **立即停止**；不得再写结果（写不进去） |
@@ -606,7 +643,7 @@ verified-by: `ORCH-V3-M3B-MONITOR-SCHEDULE`（2026-12-08：新增 §15 —— �
 
 ## 6. 鉴权现状（全量 R5，2026-11-09）
 
-- **代码登记**：`internal/httpapi/policy.go` 的 `AuthStatus = "all-endpoints-authenticated"`（2026-12-08 由 `all-endpoints-service` 改名：五维监控与再验证触发的读面允许 viewer、写面允许 trader·admin 或 service，`/api/*` 仍**全部要凭证**）与策略表（`/api/*` 全部 **59** 条路由；除监控两条与再验证读取面外 → `service` 角色；含 2026-12-01 新增的网格 1 / 影子 1 / 技能 3、2026-12-06 起的协议主账 7、M2 T2 的报告证据 3 + bundle 读面 1、M2 T3 的晋级账本 3、M2 T7 的 FP 控制面 6、M3a T2 的双跑控制面 8、M3b T10 的监控 2、**M3c T13 的再验证触发 2**；2026-12-15 补登三条报告类证据写入口：B1 的 `shadow-comparison` / `oos-evidence` 与 C3 的 `research/trials/{trial_id}/oos-evidence`——此前漏登记，生产全闸下恒 403，证据写不进账本）。
+- **代码登记**：`internal/httpapi/policy.go` 的 `AuthStatus = "all-endpoints-authenticated"`（2026-12-08 由 `all-endpoints-service` 改名：五维监控与再验证触发的读面允许 viewer、写面允许 trader·admin 或 service，`/api/*` 仍**全部要凭证**）与策略表（`/api/*` 全部 **60** 条路由；除监控两条与再验证读取面外 → `service` 角色；含 2026-12-01 新增的网格 1 / 影子 1 / 技能 3、2026-12-06 起的协议主账 7、M2 T2 的报告证据 3 + bundle 读面 1、M2 T3 的晋级账本 3、M2 T7 的 FP 控制面 6、M3a T2 的双跑控制面 8、M3b T10 的监控 2、**M3c T13 的再验证触发 2**、**2026-12-16 的盘前读回 1**；2026-12-15 补登三条报告类证据写入口：B1 的 `shadow-comparison` / `oos-evidence` 与 C3 的 `research/trials/{trial_id}/oos-evidence`——此前漏登记，生产全闸下恒 403，证据写不进账本）。
 - **全量 R5（2026-11-09，`SVC-ORCH-G1`）**：每一条 `/api/*` 路由都过 `requireAuth`——未装配鉴权 → 503 `auth_unavailable`，无凭证 → 401，角色不足 → 403。公开面只有进程入口的 `/healthz`（进程活着）与 `/readyz`（装配齐）。`service` 是**服务间**角色：core worker（领取 / 续租 / 上报 / artifact）与 analytics（父作业提交 / 查询）持同一档；真人今天走 core 入口，不直连本仓（**例外**：M3b T10 的监控两条，读写面允许 trader / admin，读面再加 viewer；M3c T13 的再验证 `POST` 只有 service——评估是服务间动作，`GET` 允许 viewer / trader / admin / service）。
 - **wire 形状归 contracts（2026-11-09）**：claim / provenance / 父作业提交三类形状已统一为 `contracts/run`（`ClaimView` / `ProvenanceView` / `ParentSubmitRequest` 族），本仓与 core 不再各写一份；§1 的字段表仍是对外行为描述，形状的唯一 Go 实现在契约包。
 - **fail-closed 与三态（2026-11-12 收紧）**：受保护路由未装配 Authorizer → `503 auth_unavailable`；无凭证 → `401 unauthenticated`；非 service → `403 forbidden`。启动/运行分三态：

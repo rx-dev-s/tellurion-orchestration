@@ -471,6 +471,8 @@ Evaluate(req: artifact_hash, protocol_id+version, baseline_ref, definition_hash,
 
 `internal/queue.PreOpenScheduler`（`-preopen-enabled`，默认关闭）按交易日历在开盘前 `N` 分钟跑一次，
 把当日盘前结论写一行 `run.run_evidence`（`kind=premarket_job`，主体 `premarket_job:preopen:<trading_day>`）。
+读回面 = `GET /api/runs/premarket/{trading_day}`（三态 + 触发时点 + 原因，复用
+`EvidenceStore.ListEvidenceBySubject`，不新造存储）。
 
 ```
 PreOpenScheduler.Tick（固定时点；tick 频率不决定去重）
@@ -478,22 +480,30 @@ PreOpenScheduler.Tick（固定时点；tick 频率不决定去重）
   ├─② 时点：now < 开盘−N ⇒ 不动作；到点后进入 ③
   ├─③ 幂等：ListEvidenceBySubject(premarket_job, preopen:<day>) 非空 ⇒ 跳过（跨重启不重跑）
   ├─④ 数据：Probe.MissingInputs(day)
+  │      HTTPPreOpenProbe 读 data 的 GET /api/v1/trading/calendar + POST /api/v1/ohlcv/bulk
   │      空 ⇒ 结论 healthy（不调 core）
-  │      非空 / probe 失败 ⇒ ⑤
+  │      非空（trading_calendar:<day> / ohlcv:<symbol>:error|no_data|stale|no_result）
+  │      或 probe 失败（日历/行情非 2xx、超时、形状不符）⇒ ⑤（错误折成 preopen_probe: …）
   ├─⑤ 降级：POST core /api/risk/overnight_degrade（service token；job_kind=preopen / trading_day / missing_inputs）
   │      200 ⇒ 结论 degraded（附 posture / cap_multiplier / threshold_set_version / post_max_position_weight）
   │      不可达 / 4xx ⇒ 告警 + 结论 failed（不静默放行）
-  └─⑥ 落账：SaveEvidence(kind=premarket_job, subject_kind=premarket_job, subject_id=preopen:<day>)
+  ├─⑥ 落账：SaveEvidence(kind=premarket_job, subject_kind=premarket_job, subject_id=preopen:<day>)
+  └─⑦ 读回：GET /api/runs/premarket/{trading_day}（按主体查既有行 → 三态 + 触发时点 + 原因）
 ```
 
 | 失败点 | 症状 | 兜底 |
 |---|---|---|
 | 交易日历不可用 | 无法确定「哪个交易日」 | `SkillFailurePreopenCalendar` 告警 + 作业失败，**不猜日期** |
 | 已存在当日证据 | 重复 tick / 重启 | 幂等跳过，不重调 core、不写第二行 |
-| 缺数据 / 探针失败 | 数据不齐 | 调 core 入口落 `conservative_default`，结论 `degraded` |
+| 缺数据 / 探针失败 | 数据不齐 / 判不了 | 调 core 入口落 `conservative_default`，结论 `degraded` |
 | core 入口不可用 | 判不了且降不了 | `SkillFailurePreopenDegrade` 告警 + 结论 `failed`（**不是 healthy**） |
 | 证据写失败 | 结论没落账 | `SkillFailurePreopenEvidence` 告警 + 上抛错误 |
+| 读回查无该日证据 | 作业没跑 / 未到盘前时点 | 404 `premarket_not_found`（等作业跑过再读） |
+| 读回载荷坏 | 账本完整性破坏 | 500 `premarket_evidence_unreadable`（不猜结论） |
 
 **不变量**：审计只写 `run.run_evidence` 一本账（`kind=premarket_job`，主体是盘前作业、`run_id` 为空）；
 幂等键 `(job_kind=preopen, trading_day)` 由证据存在性保证（跨重启成立）；不在本仓定义降级乘数 / 风控规则（归 core `pkg/risk`）；
-「没跑」不得记成 `healthy`（失败 / 缺输入一律 `failed` 或 `degraded`）。
+「没跑」不得记成 `healthy`（失败 / 缺输入一律 `failed` 或 `degraded`）。探针只读 data、不解释行情内容；
+启用时至少一个标的（`-preopen-probe-symbols`），没有标的就拒绝启动而不是假装「数据齐备」；
+停牌没有数据源、不单独识别（最新 bar 不到上一交易日 ⇒ 记 stale 并保守降级）。
+**🔶 未验证**：真实 data + 真 core + 真 PG 的端到端未跑；探针验收目前只到 `httptest` / 单测。

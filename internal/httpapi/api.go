@@ -354,6 +354,9 @@ func New(q queue.JobQueue, opts ...Option) *Server {
 		// B1（I-V43.P5 / ADR-0006）：影子对照结论与样本外结论的写入口。
 		s.mux.Handle("POST /api/runs/jobs/{id}/shadow-comparison", s.requireAuth(http.HandlerFunc(s.recordShadowComparison)))
 		s.mux.Handle("POST /api/runs/jobs/{id}/oos-evidence", s.requireAuth(http.HandlerFunc(s.recordOOSEvidence)))
+		// ORCH-V32-P3-PREMARKET-READBACK：按 trading_day 读回盘前结论证据
+		// （三态 + 触发时点 + 原因）。复用证据账本，不新造存储。
+		s.mux.HandleFunc("GET /api/runs/premarket/{trading_day}", s.guarded(s.servePremarketEvidence))
 	}
 	// V3 M2 T2：三类策略级报告证据的写入口。证据门或研究账本缺席时不注册——
 	// 写入口做不了 `definition_hash` 绑定校验，注册只会给一个绕过身份的假通道。

@@ -47,6 +47,8 @@ var orchestrationPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"POST /api/runs/jobs/{id}/cancel-ack":   {Roles: []string{"service"}},
 	// P1c：相关性证据的生产端点（证据读面走 GET /api/runs/{rest...}）。
 	"POST /api/runs/jobs/{id}/correlation-evidence": {Roles: []string{"service"}},
+	// ORCH-V32-P3-PREMARKET-READBACK：盘前结论证据的只读面（按 trading_day）。
+	"GET /api/runs/premarket/{trading_day}": {Roles: []string{"service"}},
 	// B1（I-V43.P5 / ADR 0007）：报告类证据的两个写入口。生产者 = analytics 的影子
 	// 对照报告持有方与 core 的 walkforward 持有方；消费方 = 本仓的晋级门禁与 core 的
 	// 阶段读取。漏登记 ⇒ 闸 fail-closed 403，证据永远写不进账本（core 只能读到 absent）。
