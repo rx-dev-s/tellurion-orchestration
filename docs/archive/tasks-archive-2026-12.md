@@ -7,6 +7,7 @@
 
 | ID | 标题 | 收口日期 | commit | 证据 |
 |---|---|---|---|---|
+| `ORCH-V32-P3-PREMARKET-READBACK` | 盘前结论证据读回面（主单 `ORCH-V32-P3-PREMARKET-JOB` 的子单） | 2026-12-16 | PR #14 merge `0ec6329` | [原文](#orch-v32-p3-premarket-readback) |
 | `ORCH-V2-P1D-GRID-BUDGET` | 网格搜索预算硬闸 + 结果复用（`I-V24.P6`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/plan -run TestPlateauBudget -v`；[ADR 0003](../adr/0003-grid-budget-and-result-reuse.md) |
 | `ORCH-V2-P2B-SHADOW-JOB` | 影子任务的车道隔离 + 证据（`I-V25.P4`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/queue -run TestShadowJob -v`；[ADR 0004](../adr/0004-shadow-lane-isolation.md) |
 | `ORCH-V2-P2D-SKILL-EXEC` | 技能宿主执行（`I-V40.P3`：独立车道 + 锁定参数原字节 + 证据合并 + 调度触发） | 2026-12-04（第一切片 2026-12-01） | 见下表「收口记录」 | `go test ./internal/queue -run 'TestSkillExecution\|TestSkillHostWritesMergedEvidence\|TestSkillScheduler' -v`；[ADR 0005](../adr/0005-skill-host-execution.md) |
@@ -444,3 +445,38 @@
   - `-race`：`go test -race ./internal/queue/... ./internal/monitor/... ./internal/revalidation/...` + 新 PG 并发用例全绿。
   - 全仓：`ORCHESTRATION_TEST_DSN=… go test ./... -count=1` 除既有登记红 `TestPromotionReviewEndpoint`（`ORCH-TEST-PROMOTION-REVIEW-RED`）外全 `ok`。
 - **⑤ 边界**：本次只加库侧约束与撞键回读；不清理任何历史行、不做跨表去重；`model_evaluation` 等无幂等键 kind 仍只追加（不误伤）。
+
+## 2026-12-16 台账归档搬入（盘前读回面子单）
+
+> 来源：2026-12-16 台账归档（docs-governance）。本批只改台账，零代码；以下已收口 ✅ 条目
+> （主单 `ORCH-V32-P3-PREMARKET-JOB` 的子单）自 `docs/TASKS.md` 逐字搬运，含原 `<a id>` 锚，未改写、未重算证据。
+
+<a id="orch-v32-p3-premarket-readback"></a>
+#### `ORCH-V32-P3-PREMARKET-READBACK` ｜ 盘前结论证据读回面（主单 `ORCH-V32-P3-PREMARKET-JOB` 的子单）[P1] ✅ 完成（2026-12-16）
+
+- **施工记录（2026-12-16）**：
+  - `internal/httpapi/evidence.go`：`GET /api/runs/premarket/{trading_day}`，复用 `EvidenceStore.ListEvidenceBySubject`
+    （主体 `premarket_job` + `preopen:<day>`），回三态 + `triggered_at` + `reason` + 证据身份
+    （`evidence_id` / `payload_hash` / `recorded_at`）；`degraded` 附 core 决策。
+  - `internal/httpapi/api.go` / `policy.go`：路由仅在证据门装配时注册；进 `/api/*` 策略表（`service` 角色）。
+  - 错误码：无该日证据 ⇒ 404 `premarket_not_found`；行在但载荷坏 / 坐标不符 / 结论不在三态词表 ⇒
+    500 `premarket_evidence_unreadable`（不猜结论）。
+  - 判据：`go test ./internal/httpapi -run TestPremarket -v`（三态 / 空结果 / 鉴权 / 幂等重放）+
+    `go test ./internal/httpapi -run TestPolicyCoversAllRoutesAsService -v`（新路由进鉴权普查）。
+- **① 目标**：让调用方与运维按 `trading_day` 读回盘前结论（三态 + 触发时点 + 原因），不必直连 SQL。
+- **② 上下文**：证据已由主单写 `run.run_evidence`（`kind=premarket_job`，主体 `premarket_job:preopen:<day>`）；
+  `EvidenceStore` 已有 `ListEvidenceBySubject`，HTTP 层已有 `evidence.go` 的读面骨架。
+- **③ 要求（可判定口径）**：
+  ① 只读端点 `GET /api/runs/premarket/{trading_day}`；`trading_day` 必须 `YYYY-MM-DD`（否则 400 `invalid_params`）。
+  ② 返回三态 `healthy` / `degraded` / `failed`、`triggered_at`、`reason`；`degraded` 附 `degradation`
+    （applied / posture / cap_multiplier / threshold_set_version / post_max_position_weight）。
+  ③ 无证据行 ⇒ 404 `premarket_not_found`；载荷不可读 ⇒ 500 `premarket_evidence_unreadable`。
+  ④ 鉴权：进 `/api/*` 策略表，`service` 角色；无凭证 401、角色不足 403。
+  ⑤ 幂等：重放（调度器再次 tick）后仍只有一行，两次读回 `evidence_id` 一致。
+- **④ 约束与非目标**：不新造存储 / 不建第二本账；不改写入侧载荷形状；不做三态聚合（一行一条结论）；
+  不把「没记过」伪装成三态之一。
+- **⑤ 验收**：`go test ./internal/httpapi -run TestPremarket -v` 全绿（MemoryEvidence 覆盖三态 / 空结果 / 鉴权 / 幂等）；
+  `docs/api-schema.md` 已登记端点与错误码；全量 `go build ./... && go vet ./... && go test ./...` 绿。
+  真栈（真 data + 真 core + 真 PG）未跑 ⇒ **🔶**，不得声称已在真环境生效。
+- **⑥ 边界**：`internal/httpapi`（读面 + 路由 + 策略表 + 用例）、`docs/api-schema.md`、本台账；
+  不触 `run.backtest_jobs` 等既有表结构，不新增 DDL。
