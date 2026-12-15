@@ -36,8 +36,9 @@ func (c WindowConfig) Gap() int { return c.PurgeDays + c.EmbargoDays }
 // `purge_embargo`，`Normalize` 对合计 0 一律拒。
 //
 // 这些数值不是本仓发明的：`tellurion-contracts v0.17.0` 的 AD-5 裁决写明
-// 「`nil` = 未提供 ⇒ 引擎按默认（250/60/60），显式 `0` / 负数 ⇒ 400」，而窗口
-// 切分在本仓，所以默认必须落在这里——否则「省略字段」会直接撞上 Normalize 的
+// 「`nil` = 未提供 ⇒ 引擎按默认（250/60/60），显式 `0` / 负数 ⇒ 400」。切窗本身
+// 已归 core（`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`），但**默认值解析仍在签发前发生在
+// 本仓**，所以默认必须落在这里——否则「省略字段」会直接撞上 Normalize 的
 // `train_days must be positive`，等于把「未提供」与「填了 0」判成同一种输入，
 // 那正是 AD-5 要废止的口径。
 //
@@ -92,89 +93,23 @@ func (c WindowConfig) Normalize() (WindowConfig, error) {
 	return c, nil
 }
 
-// SplitWindows 把交易日切成滚动窗口。
+// ExpandWalkForwardWindows 把**已经确定并锁定**的窗口展开成子 run：每个窗口两条
+// （train / test），都从 base_run_spec **原样派生**，只替换 `start_date` / `end_date`。
 //
-// 口径**以 core 的 `buildWindowsWithGap` 为准**（core 是窗锁与证据的裁定方，
-// 编排只负责切出与它逐折相同的窗口，不自立第二套口径）：
-//   - 只生成**完整**窗口：窗口跨度 TrainDays + Gap() + TestDays 个交易日；
-//   - 隔离带是**两段**，不是一段：`purge_days` 从训练段尾部切除（重叠标签的
-//     保护区），`embargo_days` 让验证段再往后空出。所以
-//     `train_end = 窗口起点 + train_days - purge_days - 1`、
-//     `test_start = 窗口起点 + train_days + embargo_days`；
-//     两者合起来的空档仍是 `purge_days + embargo_days` 个交易日。
-//     2026-12-01 之前这里写的是 `test_start = train_end + 1 + (purge+embargo)`，
-//     训练段不裁、隔离带全压在测试段前面 —— 与 core 切出的折在 purge>0 时
-//     必然分叉，父作业只能回 `window_lock_mismatch`；
-//   - `purge_days >= train_days` 直接拒（训练窗被吃光），与 core 同一判据；
-//   - 窗口起点每次前进 StepDays 个交易日，允许窗口之间留空档；
-//   - 训练段实际长度是 `train_days - purge_days`，小于 MinTrainDays 的窗口
-//     跳过（与 core 的 `continue` 一致）；
-//   - 末尾不足一个完整窗口的交易日不生成半窗（契约没有授权 partial test）。
-//
-// 日历必须严格递增（无重复、无乱序）；不满足就是上游违约，fail-loud，
-// 不在这里偷偷排序——排序会掩盖 data 服务的数据缺口。
-func SplitWindows(days []time.Time, cfg WindowConfig) ([]Window, error) {
-	cfg, err := cfg.Normalize()
-	if err != nil {
-		return nil, err
-	}
-	normalized, err := normalizeCalendar(days)
-	if err != nil {
-		return nil, err
-	}
-
-	need := cfg.TrainDays + cfg.Gap() + cfg.TestDays
-	if len(normalized) < need {
-		return nil, invalidf("insufficient trading days: need at least %d (train %d + gap %d + test %d), got %d",
-			need, cfg.TrainDays, cfg.Gap(), cfg.TestDays, len(normalized))
-	}
-
-	var out []Window
-	for start := 0; start+need <= len(normalized); {
-		trainEnd := start + cfg.TrainDays - 1
-		trainCut := trainEnd - cfg.PurgeDays
-		testStart := trainEnd + 1 + cfg.EmbargoDays
-		testEnd := testStart + cfg.TestDays - 1
-
-		// 训练段被 purge 裁短后仍要满足 MinTrainDays；不满足就跳过这一折，
-		// 与 core 的 `continue` 同口径（折号只数真正产出的窗口）。
-		if trainCut-start+1 >= cfg.MinTrainDays {
-			out = append(out, Window{
-				Index:      len(out) + 1,
-				TrainStart: normalized[start],
-				TrainEnd:   normalized[trainCut],
-				TestStart:  normalized[testStart],
-				TestEnd:    normalized[testEnd],
-			})
-		}
-
-		// 先判再进位：step_days 是客户端可控值，直接 `start += step` 在
-		// 接近 math.MaxInt 时会溢出成负数，下一次索引就 panic。
-		if cfg.StepDays > len(normalized)-start {
-			break
-		}
-		start += cfg.StepDays
-	}
-	if len(out) == 0 {
-		return nil, invalidf("no walk-forward windows could be generated")
-	}
-	return out, nil
-}
-
-// ExpandWalkForward 把窗口切成子 run：每个窗口两条（train / test），
-// 都从 base_run_spec **原样派生**，只替换 `start_date` / `end_date`。
+// 窗口从哪来：core 签发的 `OOSLock.Folds`（`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`）。
+// 本仓**不再自己切窗**——切窗的人自己盖的章没有约束力，所以切窗口径只有 core
+// 一份，这里只负责把锁定的折展开成可执行子 run，不做任何日历推算。
 //
 // 不丢 kernel / fill_timing / seed / strategy_params / strategy_ref——这些是
 // 同一实验的输入身份，窗口只改时间区间（docs/ARCHITECTURE.md §9.3）。
 // 子 run 顺序按窗口升序、窗内 train 在前 test 在后，与父报告的行序一致。
-func ExpandWalkForward(base json.RawMessage, cfg WindowConfig, days []time.Time) ([]Child, error) {
+func ExpandWalkForwardWindows(base json.RawMessage, windows []Window) ([]Child, error) {
 	baseObj, err := RunSpecObject(base)
 	if err != nil {
 		return nil, err
 	}
-	windows, err := SplitWindows(days, cfg)
-	if err != nil {
-		return nil, err
+	if len(windows) == 0 {
+		return nil, invalidf("no walk-forward windows")
 	}
 
 	out := make([]Child, 0, len(windows)*2)
@@ -206,20 +141,4 @@ func deriveWindowRun(base map[string]json.RawMessage, start, end time.Time) (jso
 	obj["start_date"] = jsonString(start.Format(DateLayout))
 	obj["end_date"] = jsonString(end.Format(DateLayout))
 	return marshalObject(obj)
-}
-
-// normalizeCalendar 取每个时间戳的**日历日**（不看时区换算），校验严格递增。
-//
-// 用时间戳自己的年月日，而不是 `.UTC()`：data 服务若返回带偏移的午夜
-// （如 `2026-01-02T00:00:00+08:00`），UTC 换算会把它变成前一天。
-func normalizeCalendar(days []time.Time) ([]time.Time, error) {
-	out := make([]time.Time, len(days))
-	for i, d := range days {
-		out[i] = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
-		if i > 0 && !out[i].After(out[i-1]) {
-			return nil, invalidf("trading calendar must be strictly increasing: %s <= %s",
-				out[i].Format(DateLayout), out[i-1].Format(DateLayout))
-		}
-	}
-	return out, nil
 }

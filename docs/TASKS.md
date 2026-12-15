@@ -12,13 +12,24 @@ verified-by: 2026-12-15 `ORCH-TEST-PROMOTION-REVIEW-RED` 收口 ✅（既有红�
 
 ## 一、未做 / 挂起 / 外部依赖
 
-#### `ORCH-V27-WFA-SPLIT-SINGLE-SOURCE` ⏸ 挂起（设计项，2026-12-01 立单）
+#### `ORCH-V27-WFA-SPLIT-SINGLE-SOURCE` ✅ 完成（2026-12-15，方案 B：切窗单一来源归 core）
 
-> **来源**：2026-12-01 异步 walk-forward 端到端真跑（父作业 `a634a204…`）发现 orchestration 与 core 各有一份切窗实现，`purge_days>0` 时折边界必然分叉（orchestration 把隔离带全压在测试段前、core 从训练段尾部切 purge），父作业只能 500 `window_lock_mismatch`。已按裁决「以 core 语义为准」对齐 orchestration，并在两仓各加同一份 `testdata/window_parity.json` 对拍基准（`TestWindowParityWithCore` / `TestWindowParityWithOrchestration`）。
+> **来源**：2026-12-01 异步 walk-forward 端到端真跑（父作业 `a634a204…`）发现 orchestration 与 core 各有一份切窗实现，`purge_days>0` 时折边界必然分叉（orchestration 把隔离带全压在测试段前、core 从训练段尾部切 purge），父作业只能 500 `window_lock_mismatch`。已按裁决「以 core 语义为准」对齐 orchestration，并在两仓各加同一份 `testdata/window_parity.json` 对拍基准。
 >
-> **为什么仍是设计项**：对拍基准是静态向量，「两份副本必须同批改」靠纪律而不是机制；两边一起改口径时不会自动红。算法是否该只有一份（编排改为调用 core 的算法面端点，或在 contracts 层收敛为共享实现）牵涉 wire 形状、端点鉴权与版本 pin，需单独裁决，不与验证/修复混做。
+> **裁决（方案 B）**：切窗算法**只有一份**——在 core；编排改为从 core 签发的 `OOSLock.Folds` 派生 children，删除本地 `SplitWindows`。不新增出网依赖（复用已有的 `CORE_BACKTEST_URL` / `POST /api/walkforward/window-lock`）、不碰 `tellurion-contracts`（wire 形状不变）。
 >
-> **重开条件**：v2 设计对「切窗算法归属」给出明确裁决（单一实现放哪一侧、编排是否新增出网依赖、是否进 contracts）后另立实施单；在此之前两仓的基准副本必须同批修改，改一侧不改另一侧视为回归。
+> **落点**：
+> - `internal/plan`：删除 `SplitWindows` 与 `normalizeCalendar`；`ExpandWalkForward(base,cfg,days)` → `ExpandWalkForwardWindows(base, windows)`、`BuildWalkForwardPlan` → `BuildWalkForwardPlanWindows(base, windows)`（只搬运已锁定的折，不做日历推算）。`Normalize` / 默认值解析保留（签发前把 nil 折成生效值）。
+> - `internal/parents`：`SubmitWalkForward` 改为「先签发拿折 → `windowsFromFolds` → 由折展开 children → 落库入队」；`lockWindows`+`coversWindows`（本地切窗对账）删除，新增 `signWindowLock`（只分档 4xx/不可用）与 `windowsFromFolds`（折集自洽校验：折号连续 / 四个 `YYYY-MM-DD` / `train_start <= train_end < test_start <= test_end`）。`ErrWindowLockMismatch` 语义改为「签发折集不自洽、无法展开」，HTTP 仍映射 500 `window_lock_mismatch`。
+> - `internal/httpapi`：错误映射注释同步；`docs/api-schema.md` / `docs/dataflow.md` / `docs/ARCHITECTURE.md` 同步。
+>
+> **复验（开工前，当前 main）**：agent C2 记录的「purge>0 仍 500 窗口锁不覆盖」**不复现**——`go test ./internal/plan -run 'TestWindowParityWithCore|TestSplitWindows|TestExpandWalkForward'` 全 PASS（`purge_gt_zero` 折边界 = `2025-01-02..2025-01-06 / test 2025-01-10..2025-01-14`）；`go test ./internal/parents ./internal/httpapi -run 'TestSubmitWalkForward|TestSubmitParent'` 全 PASS；全仓 `go build ./...` / `go test ./...` 全绿。与旧记录（本文件 L173）一致。
+>
+> **判据（实跑，本机无 `ORCHESTRATION_TEST_DSN`）**：`go build ./...` / `go vet ./...` / `gofmt -l .`（空）/ `go test ./... -count=1` 全绿；覆盖率 `go tool cover -func` total **56.8% ≥ 门 51%**；`go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...` **0 finding**。新增 `TestSubmitWalkForwardDerivesChildrenFromCoreFolds`（children 日期逐字来自 core 折，与日历无关）；`TestWindowParityWithCore` 改写为「把权威折向量展开成 children，日期逐字节等于折边界」；`TestSubmitWalkForwardFailClosed/mismatch` 改为注入不自洽折集仍触发 `ErrWindowLockMismatch`；三态窗口 / 折数 / 幂等重放用例保持绿。**未跑 `-race`**：本机无 gcc（`-race requires cgo`），由 CI 覆盖。
+>
+> **commit / PR**：[PR #7](https://github.com/rx-dev-s/tellurion-orchestration/pull/7)；实现 commit `abb6b1b`（合入 `main`）。
+>
+> **跨仓注记**：`internal/plan/testdata/window_parity.json` 的 `calendar` / `cases` / `folds` **保持与 core 侧副本一致**（未改任何折边界）；仅把本仓副本的 `note` 文案更新为「折向量/单一来源」。core 侧无需改动即可继续用其副本做切窗对拍。
 
 #### 2026-12-01 v2 实现设计任务单（`V-24` / `V-25` / `V-40`）
 

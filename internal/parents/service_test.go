@@ -161,45 +161,36 @@ func TestSubmitWalkForwardFailClosed(t *testing.T) {
 	})
 }
 
-// stubSigner 模拟 core 的签发端点：用**同一份 plan.SplitWindows** 切窗并返回折，
-// 所以正常路径必对齐；`shiftFold` 用来模拟两侧实现分叉。
+// stubSigner 模拟 core 的签发端点：返回**预置的折**（core 锁定的折清单），
+// service 应当直接由这些折派生 children，而不再本地切窗（ORCH-V27-WFA-SPLIT-SINGLE-SOURCE）。
+//
+// `folds` 非空时原样返回（用来钉住「children 来自 core 折」）；为空时返回一份与
+// 测试日历无关、但自洽的 3 折默认集（多数用例只关心计数与幂等重放）。`shiftFold`
+// 把第一折改成不自洽（test_start 不晚于 train_end），验证签发方违约时 fail-closed。
 type stubSigner struct {
+	folds     []run.LockedFold
 	shiftFold bool
 }
 
-func (s stubSigner) Sign(_ context.Context, req run.WindowLockRequest) (run.WindowLockResponse, error) {
-	days := make([]time.Time, len(req.TradingDays))
-	for i, raw := range req.TradingDays {
-		d, err := time.Parse(plan.DateLayout, raw)
-		if err != nil {
-			return run.WindowLockResponse{}, err
+func defaultStubFolds() []run.LockedFold {
+	return []run.LockedFold{
+		{Fold: 1, TrainStart: "2024-01-02", TrainEnd: "2024-01-03", TestStart: "2024-01-05", TestEnd: "2024-01-06"},
+		{Fold: 2, TrainStart: "2024-01-04", TrainEnd: "2024-01-05", TestStart: "2024-01-08", TestEnd: "2024-01-09"},
+		{Fold: 3, TrainStart: "2024-01-06", TrainEnd: "2024-01-07", TestStart: "2024-01-11", TestEnd: "2024-01-12"},
+	}
+}
+
+func (s stubSigner) Sign(_ context.Context, _ run.WindowLockRequest) (run.WindowLockResponse, error) {
+	folds := s.folds
+	if folds == nil {
+		folds = defaultStubFolds()
+	}
+	if s.shiftFold {
+		folds = append([]run.LockedFold(nil), folds...)
+		if len(folds) > 0 {
+			// test_start 落在 train_end 之前 ⇒ 折集不自洽（签发方违约）。
+			folds[0].TestStart = folds[0].TrainStart
 		}
-		days[i] = d
-	}
-	cfg := plan.WindowConfig{
-		TrainDays:    *req.WalkForwardParams.TrainDays,
-		TestDays:     *req.WalkForwardParams.TestDays,
-		StepDays:     *req.WalkForwardParams.StepDays,
-		MinTrainDays: *req.WalkForwardParams.MinTrainDays,
-		PurgeDays:    req.PurgeEmbargo.PurgeDays,
-		EmbargoDays:  req.PurgeEmbargo.EmbargoDays,
-	}
-	windows, err := plan.SplitWindows(days, cfg)
-	if err != nil {
-		return run.WindowLockResponse{}, err
-	}
-	folds := make([]run.LockedFold, len(windows))
-	for i, w := range windows {
-		folds[i] = run.LockedFold{
-			Fold:       w.Index,
-			TrainStart: w.TrainStart.Format(plan.DateLayout),
-			TrainEnd:   w.TrainEnd.Format(plan.DateLayout),
-			TestStart:  w.TestStart.Format(plan.DateLayout),
-			TestEnd:    w.TestEnd.Format(plan.DateLayout),
-		}
-	}
-	if s.shiftFold && len(folds) > 0 {
-		folds[0].TestEnd = folds[0].TestStart
 	}
 	return run.WindowLockResponse{
 		TestWindowLock: run.OOSLock{Folds: folds, Digest: "stub-digest"},
@@ -465,7 +456,7 @@ func TestSubmitWalkForwardEnqueuesTrainAndTestLegs(t *testing.T) {
 	if parent.Total != 3 {
 		t.Fatalf("parent total = %d, want 3 windows", parent.Total)
 	}
-	want, err := plan.ExpandWalkForward(json.RawMessage(batchBase), cfg, wfDays())
+	want, err := plan.ExpandWalkForwardWindows(json.RawMessage(batchBase), foldsToWindows(t, defaultStubFolds()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +529,88 @@ func TestSubmitResumesAfterPartialChildEnqueue(t *testing.T) {
 		}
 		seen[kid.IdempotencyKey] = true
 	}
+}
+
+// TestSubmitWalkForwardDerivesChildrenFromCoreFolds 钉住单一来源
+// （ORCH-V27-WFA-SPLIT-SINGLE-SOURCE）：children 的日期必须逐字照抄 core 签发的
+// `OOSLock.Folds`，而不是本地按日历重新推算。
+//
+// 折边界刻意与「按日历等宽切」无关：若 service 仍在本地切窗，这些日期不可能出现。
+func TestSubmitWalkForwardDerivesChildrenFromCoreFolds(t *testing.T) {
+	ctx := context.Background()
+	store := queue.NewMemoryParents()
+	jobs := queue.NewMemory()
+	folds := []run.LockedFold{
+		{Fold: 1, TrainStart: "2021-03-01", TrainEnd: "2021-06-30", TestStart: "2021-08-15", TestEnd: "2021-09-30"},
+		{Fold: 2, TrainStart: "2021-10-01", TrainEnd: "2022-01-31", TestStart: "2022-03-01", TestEnd: "2022-04-30"},
+	}
+	svc := New(store, jobs, Options{WindowLock: stubSigner{folds: folds}})
+
+	parent, created, err := svc.SubmitWalkForward(ctx, "wf-folds",
+		json.RawMessage(batchBase), plan.WindowConfig{TrainDays: 3, TestDays: 2, StepDays: 2, PurgeDays: 1}, wfDays())
+	if err != nil || !created {
+		t.Fatalf("SubmitWalkForward: created=%v err=%v", created, err)
+	}
+	if parent.Total != len(folds) {
+		t.Fatalf("parent total = %d, want %d folds", parent.Total, len(folds))
+	}
+	kids := listChildren(t, jobs, parent.ID)
+	if len(kids) != len(folds)*2 {
+		t.Fatalf("children = %d, want %d（折数 × train/test）", len(kids), len(folds)*2)
+	}
+	for i, f := range folds {
+		train := requestDates(t, kids[2*i].RequestJSON)
+		test := requestDates(t, kids[2*i+1].RequestJSON)
+		if train != [2]string{f.TrainStart, f.TrainEnd} {
+			t.Fatalf("fold %d train = %v, want %s..%s（children 必须来自 core 折）", f.Fold, train, f.TrainStart, f.TrainEnd)
+		}
+		if test != [2]string{f.TestStart, f.TestEnd} {
+			t.Fatalf("fold %d test = %v, want %s..%s（children 必须来自 core 折）", f.Fold, test, f.TestStart, f.TestEnd)
+		}
+	}
+}
+
+// foldsToWindows 把折转成窗口（测试侧断言用，镜像 service 的搬运，不做日历推算）。
+func foldsToWindows(t *testing.T, folds []run.LockedFold) []plan.Window {
+	t.Helper()
+	out := make([]plan.Window, len(folds))
+	for i, f := range folds {
+		out[i] = plan.Window{
+			Index:      f.Fold,
+			TrainStart: mustParseDay(t, f.TrainStart),
+			TrainEnd:   mustParseDay(t, f.TrainEnd),
+			TestStart:  mustParseDay(t, f.TestStart),
+			TestEnd:    mustParseDay(t, f.TestEnd),
+		}
+	}
+	return out
+}
+
+func mustParseDay(t *testing.T, raw string) time.Time {
+	t.Helper()
+	d, err := time.Parse(plan.DateLayout, raw)
+	if err != nil {
+		t.Fatalf("parse %q: %v", raw, err)
+	}
+	return d
+}
+
+// requestDates 返回子 run 请求里的 [start_date, end_date]（去引号后的原文）。
+func requestDates(t *testing.T, raw json.RawMessage) [2]string {
+	t.Helper()
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("child request is not an object: %v (%s)", err, raw)
+	}
+	var out [2]string
+	for i, key := range []string{"start_date", "end_date"} {
+		var s string
+		if err := json.Unmarshal(obj[key], &s); err != nil {
+			t.Fatalf("child %s: %v", key, err)
+		}
+		out[i] = s
+	}
+	return out
 }
 
 func listChildren(t *testing.T, jobs *queue.Memory, parentID string) []*queue.RunRecord {

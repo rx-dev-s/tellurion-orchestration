@@ -348,7 +348,7 @@ Go 侧是 `queue.KernelOf`，PG 侧是 `claimSQL` 里 `jsonb_typeof(request_json
 
 | 文件 | 内容 | 对应 |
 |---|---|---|
-| `internal/plan/parent.go` | `BuildBatchPlan` / `BuildWalkForwardPlan`（复用 `Expand*`）+ `ParentPlan.Canonical/Hash`（`plan_canonical` 的稳定字节与 sha256）+ `PendingCounts` | §9.5 `parent_jobs` |
+| `internal/plan/parent.go` | `BuildBatchPlan` / `BuildWalkForwardPlanWindows`（展开；窗口来自 core 锁定的折）+ `ParentPlan.Canonical/Hash`（`plan_canonical` 的稳定字节与 sha256）+ `PendingCounts` | §9.5 `parent_jobs` |
 | `internal/parents/service.go` | `SubmitBatch` / `SubmitWalkForward`（提交即写父表 + **逐条入队子 run 并写 `parent_job_id`**，施工 ⑩；子 run 幂等键 `ChildIdempotencyKey` = `parent:<parent_job_id>:<child_index>`；父行与子 run 非同一事务，部分失败靠重放幂等补齐）+ `ApplyBatchSummary` / `ApplyWalkForwardSummary`（复用 `Aggregate*` 写回三值计数与父状态） | 裁-13、施工 ⑩ |
 | `internal/plansuite/suite.go` | 共享套件新增 `ParentPlanIdentityIsDeterministic`：两种父同跑——canonical 逐字节稳定、hash 一致、Units×UnitSize=子 run 数、子计划与 `Plan` 同源 | X5b 验收 |
 
@@ -383,7 +383,7 @@ Go 侧是 `queue.KernelOf`，PG 侧是 `claimSQL` 里 `jsonb_typeof(request_json
 | `internal/pgstore/parents.go` | `ParentStore` 的 PG 实现（`EnqueueParent` 在 `pg_advisory_xact_lock` 里查键 / 插行；`SaveParentSummary` 单条 UPDATE；`plan_canonical` 只存 TEXT、不复算 JSONB） | 裁-13、X5b 施工 ⑦ |
 | `internal/pgstore/artifacts.go` | `ArtifactStore` 的 PG 实现（施工 ⑨）：`ON CONFLICT (run_id) DO UPDATE … WHERE <13 项身份全等>`——身份不同时 0 行受影响 ⇒ `ErrArtifactConflict`，**不覆盖**；FK 23503 → `ErrJobNotFound`；可空列用 `IS NOT DISTINCT FROM`（NULL = NULL 不误判漂移）；`params_json` 用 `CAST($10::text AS jsonb)`（与 `request_canonical` 同类的定型教训） | X0 |
 | `internal/qtest/suite.go` | **语义套件**：30 条队列用例 + 9 条注册表用例 + 6 条跨 port 用例 = 每个实现 45 条（施工 ⑤ 新增 3 条注册表 + 1 条跨 port），内存与 PG 各跑一遍 | §9.8「换 PG 实现时行为不变」的可执行判据 |
-| `internal/plan/` | **batch / walkforward 规划与汇总**（施工 ⑥，X5b）：`ExpandBatch`（网格笛卡尔积 + `strategy_params` 浅合并）、`SplitWindows` / `ExpandWalkForward`（交易日切窗 + 只改日期派生 train/test）、`AggregateBatch` / `AggregateWalkForward`（三值计数、只对 completed 且给分者排名、父状态判定） | §9.8 施工 ⑥、`dataflow.md` §2 第 9/10 步 |
+| `internal/plan/` | **batch / walkforward 规划与汇总**（施工 ⑥，X5b；2026-12-15 `ORCH-V27-WFA-SPLIT-SINGLE-SOURCE` 切窗收敛到 core）：`ExpandBatch`（网格笛卡尔积 + `strategy_params` 浅合并）、`ExpandWalkForwardWindows`（按 core 锁定的折展开 train/test，只改日期）、`AggregateBatch` / `AggregateWalkForward`（三值计数、只对 completed 且给分者排名、父状态判定） | §9.8 施工 ⑥、`dataflow.md` §2 第 9/10 步 |
 | `internal/plansuite/suite.go` | **规划 / 汇总共享套件**（施工 ⑥⑦）：8 条共享用例同时跑在 batch 与 walkforward 两个 Subject 上（确定性、完整 RunSpec 保留、三值计数、invalid≠failed、部分失败、全失败、pending、父计划身份）；不依赖任何存储实现 | §9.8「两种父记录不各写一套汇总口径」的可执行判据 |
 | `internal/testdb/testdb.go` | PG 腿 harness：跨测试**进程**的会话级 advisory lock + 每用例前清库 | 见下方「施工 ③ 的三条实测」第 3 条 |
 | `cmd/orchestrationservice/main.go` | 进程装配：`-dsn`/`ORCHESTRATION_DSN`（两者都空即拒绝启动）→ `Migrate` → 监听（`127.0.0.1:8088`，jobs 4 端点 + `/healthz` + `/readyz`）+ 周期回收（`-reap-interval` 默认 30s：租约 `ReapExpired` + 心跳 `ReapOffline`，后者由 `-heartbeat-timeout` 默认 90s 控制，0 = 关闭；开启时装配期 fail-closed 检查注册表确实实现了 `WorkerReaper`） | §9.5 建表入口、`dataflow.md` §2 第 7/8 步、`runbook.md` §2（探针分工）/ §4（失败语义） |
