@@ -506,4 +506,5 @@ PreOpenScheduler.Tick（固定时点；tick 频率不决定去重）
 「没跑」不得记成 `healthy`（失败 / 缺输入一律 `failed` 或 `degraded`）。探针只读 data、不解释行情内容；
 启用时至少一个标的（`-preopen-probe-symbols`），没有标的就拒绝启动而不是假装「数据齐备」；
 停牌没有数据源、不单独识别（最新 bar 不到上一交易日 ⇒ 记 stale 并保守降级）。
-**🔶 未验证**：真实 data + 真 core + 真 PG 的端到端未跑；探针验收目前只到 `httptest` / 单测。
+**✅ 真栈已验（2026-12-16）**：真实 data + 真 core + 真 PG 端到端已跑（QA 隔离栈），三态 `healthy` / `degraded` / `failed`
+均落过真实证据行且读回一致；探针另有 `httptest` / 单测兜底。主单 `ORCH-V32-P3-PREMARKET-JOB` 同日收口归档。
