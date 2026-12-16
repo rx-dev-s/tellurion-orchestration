@@ -7,6 +7,7 @@
 
 | ID | 标题 | 收口日期 | commit | 证据 |
 |---|---|---|---|---|
+| `ORCH-V32-P3-PREMARKET-JOB` | 盘前固定时点作业（`I-V32.P3`，验收 `E-V32-2`） | 2026-12-16 | 作业骨架 `90080bb`；探针 + 读回面 PR #14 merge `0ec6329` | 真栈 5/5（QA 2026-12-16）；[原文](#ORCH-V32-P3-PREMARKET-JOB) |
 | `ORCH-V32-P3-PREMARKET-READBACK` | 盘前结论证据读回面（主单 `ORCH-V32-P3-PREMARKET-JOB` 的子单） | 2026-12-16 | PR #14 merge `0ec6329` | [原文](#orch-v32-p3-premarket-readback) |
 | `ORCH-V2-P1D-GRID-BUDGET` | 网格搜索预算硬闸 + 结果复用（`I-V24.P6`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/plan -run TestPlateauBudget -v`；[ADR 0003](../adr/0003-grid-budget-and-result-reuse.md) |
 | `ORCH-V2-P2B-SHADOW-JOB` | 影子任务的车道隔离 + 证据（`I-V25.P4`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/queue -run TestShadowJob -v`；[ADR 0004](../adr/0004-shadow-lane-isolation.md) |
@@ -480,3 +481,118 @@
   真栈（真 data + 真 core + 真 PG）未跑 ⇒ **🔶**，不得声称已在真环境生效。
 - **⑥ 边界**：`internal/httpapi`（读面 + 路由 + 策略表 + 用例）、`docs/api-schema.md`、本台账；
   不触 `run.backtest_jobs` 等既有表结构，不新增 DDL。
+
+## 2026-12-16 收口（盘前作业主单）
+
+> 来源：2026-12-16 台账收口（docs-governance，只改文档）。QA 真栈验收补齐「缺数据 ⇒ `degraded`」最后一条缺口后，
+> 主单 `ORCH-V32-P3-PREMARKET-JOB` 转 ✅ 并整条搬入本节：原 `<a id>` 锚保留、正文逐字搬运，仅按新事实更新真栈验收 ④、
+> 「未验证」清单与六字段 ⑤，并追加收口记录。子单 `ORCH-V32-P3-PREMARKET-READBACK` 留在「2026-12-16 台账归档搬入（盘前读回面子单）」节，未动。
+
+<a id="ORCH-V32-P3-PREMARKET-JOB"></a>
+#### `ORCH-V32-P3-PREMARKET-JOB` ｜ 盘前固定时点作业（`I-V32.P3`，验收 `E-V32-2`）[P1] ✅ 完成（2026-12-16：作业与探针已接线并合并（PR #14 / merge `0ec6329`）；真栈 5/5，最后一条「缺数据 ⇒ `degraded`」由 QA 真栈补齐，见正文 ④ 与「收口记录」）
+
+> 子单：读回面 = [`ORCH-V32-P3-PREMARKET-READBACK`](#orch-v32-p3-premarket-readback)（✅ 2026-12-16，原文已归档；
+> `GET /api/runs/premarket/{trading_day}`）；真数据探针接线在同日主单施工记录内（真栈验收见正文 ④/⑤ 与「未验证」）。
+
+> 来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §3 第 707 行 `I-V32.P3`（落点 = 本仓
+> `internal/queue` 盘前固定时点作业，验收 `E-V32-2`、判据 `go test ./internal/queue -run TestPreOpenJob -v`）；
+> 关联 core 台账 `CORE-V2-W2-GOVERNANCE-OVERNIGHT-CORE`（其 `E-V32-3`「盘前缺数据保守降仓」的执行面在 core）。
+
+- **施工记录（2026-12-16）**：重开条件（core 提供盘前降级入口 + 改白名单为接线）已满足，本条由 ⏸ 转施工记录。
+  - **core 入口（已落地）**：`POST /api/risk/overnight_degrade`（core 仓 `cmd/analysis/handlers_governance_overnight.go`），
+    service-only + `run:read`，幂等键 `(job_kind=preopen, trading_day)`，判不了如实失败；core 的
+    `governance_overnight_unwired_test.go` 已从「零生产调用点」翻转为接线断言（详见 core 台账 `E-V32-3` 收口节）。
+  - **本仓实现**：
+    - `internal/queue/preopen.go`：`PreOpenScheduler`（交易日历 → 开盘前 `N` 分钟 → 幂等 → 调 core 入口 → 写证据；
+      `Run(ctx, tick)` 周期触发），`StaticPreOpenProbe` 保留为测试 / 停机维护窗口的静态探针，
+      失败告警复用 `SkillAlarm` 通道（`SkillFailurePreopenCalendar` / `SkillFailurePreopenDegrade` / `SkillFailurePreopenEvidence`）。
+    - `internal/queue/preopen_probe.go`（2026-12-16 真探针接线）：`HTTPPreOpenProbe` 读 data 的
+      `GET /api/v1/trading/calendar` 与 `POST /api/v1/ohlcv/bulk`，按返回逐票判定
+      `trading_calendar:<day>` / `ohlcv:<symbol>:error|no_data|stale|no_result`；非 2xx / 超时 / 形状不符
+      折 `ErrPreOpenProbeUnavailable`（调度器转成 `preopen_probe: …` 缺失项并保守降级，绝不静默判齐备）。
+    - `internal/queue/preopen_http.go`：`HTTPPreOpenClient` 调 core `POST /api/risk/overnight_degrade`；
+      5xx / 连接失败折 `ErrPreOpenDegradeUnavailable`，4xx 折 `ErrPreOpenDegradeRejected`。
+    - `internal/queue/evidence_premarket.go`：`kind=premarket_job` 的载荷形状 + 主体自洽（`subject_id=preopen:<trading_day>`）；
+      `internal/queue/ddl.go` 的词表（`kind` 与 `subject_kind` 均加 `premarket_job`）+ `internal/queue/ddl_test.go` 白名单。
+    - `cmd/orchestrationservice/main.go`：装配（`-preopen-enabled` **默认关闭**；启用需 `CORE_BACKTEST_URL` +
+      `DATA_URL` + `-preopen-probe-symbols`，任一缺失即拒绝启动；`-preopen-probe-lookback-days` 默认 10）。
+    - `internal/httpapi/evidence.go`（子单 `ORCH-V32-P3-PREMARKET-READBACK`）：`GET /api/runs/premarket/{trading_day}`
+      读回三态 + 触发时点 + 原因，复用 `EvidenceStore.ListEvidenceBySubject`，不新造存储。
+  - **合并（2026-12-16）**：作业骨架（`preopen.go` / `preopen_http.go` / `evidence_premarket.go`）落 `90080bb`；
+    真数据探针与读回面接线 = PR #14 / merge `0ec6329`（`feat(preopen): premarket evidence readback + real data probe (#14)`）；
+    两者均已在 `origin/main`。
+  - **✅ 已接线（真跑绿）**：交易日判定（不早于今天的第一个交易日）；开盘前提前量（时区/开盘时刻/提前量走配置）；
+    幂等（键 `(preopen, trading_day)`，证据在 `run.run_evidence`，跨重启靠证据存在性去重，不重调 core、不写第二行）；
+    缺数据 ⇒ 调 core 入口并记 `degraded`；core 入口不可用 ⇒ 告警 + 记 `failed`（不静默放行）；未到盘前时点不动作；
+    真实数据探针（data 日历 + 批量日线，覆盖可用 / 不可用 / 超时 / 部分缺）；结论读回面（`GET /api/runs/premarket/{trading_day}`）。
+  - **真栈验收（2026-12-16 QA 环境，一次性；证据 `~/qa-evidence/2026-12-16/06-premarket-job-acceptance.log` +
+    `06a-premarket-data-refresh.log`，QA 宿主）**：
+    - 环境：真 core `:8085`（`10.43.163.212:8085`）+ 真 data `:8081`（`10.43.75.0:8081`）+ 真 QA PG（`postgres-0`）+
+      真交易日历：QA 原日历停在 `2026-11-13` ⇒ 先经真 `data-service` 的 `trading_calendar` sync job（Tushare `trade_cal`，
+      2026 全年）刷新，并用 `ohlcv_daily` sync job 把 `600000.SH` 日线补到 `2026-12-15`（真数据，非手工造行）。
+      隔离 orchestration 进程（本仓 HEAD `01becc7` 构建）`-preopen-enabled -preopen-open-time 09:30 -preopen-zone Asia/Shanghai
+      -preopen-tick 2s -preopen-probe-symbols 600000.SH`；场景用 `qa-ops` 临时库 `env_premarket_a/b_1216`（验完 `destroy_env`），
+      最终真实环境证据行写共享 QA `tellurion` 库。
+    - **① 交易日判定 ✅**：真日历 `2026-12-16` 为交易日 ⇒ 证据主体 `premarket_job:preopen:2026-12-16`（上一交易日 `2026-12-15`）。
+    - **② 提前量 ✅**：`-preopen-before-open=30m`（触发点 09:00 CST，运行时刻 06:16 CST 未到）⇒ 不动作、无证据行、
+      读回 `404 premarket_not_found`；`-preopen-before-open=6h`（触发点 03:30 CST 已过）⇒ 触发并落 `healthy` 行
+      （`reason=data complete`、`evidence_id=22520e06a251a30d611591e9ba9bf824`）。
+    - **③ 幂等重放 ✅**：同库重启进程再 tick ⇒ 仍 1 行、`evidence_id` 不变、读回 200 同一行，无第二行、不重调 core。
+    - **④ 缺数据 ⇒ `degraded` ✅（2026-12-16 QA 真栈补齐）**：隔离 orchestration（本仓 `a58807f` 构建）以
+      `-preopen-enabled -preopen-open-time 09:30 -preopen-zone Asia/Shanghai -preopen-before-open 6h -preopen-tick 2s
+      -preopen-probe-symbols 999999.SH` 启动，`CORE_BACKTEST_URL` 指向隔离 core `800e48c`、`DATA_URL` 指向 QA data-service；
+      探针标的 `999999.SH` 在 data 侧无数据 ⇒ 作业按缺数据保守降级、调 core `POST /api/risk/overnight_degrade`，
+      作业结束日志 `preopen: 2026-12-16 conclusion=degraded recorded`。`run.run_evidence` 落 1 行：`kind=premarket_job`、
+      `subject_id=preopen:2026-12-16`、payload `conclusion=degraded` / `posture=halt` / `cap_multiplier=0` /
+      `threshold_set_version=ts-2026-12-policy-v1` / `post_max_position_weight=0`；`GET /api/runs/premarket/2026-12-16`
+      200，`evidence_id` 与库内行一致、`degradation` 字段与决策一致；同库同参数同 `trading_day` 重启 orchestration 重跑，
+      `run.run_evidence` 仍为 1 行。**此前阻塞（已解除）**：真 core 默认 `governance.overnight_degrade.enabled=false`
+      ⇒ `503 overnight_degrade_disabled`；另起隔离 core 置开关 + 指向隔离 risk ⇒ `409 overnight_not_configured`
+      （快照无 `overnight_budget` 家族）；本轮隔离 core `800e48c` 返回应用后的决策，该卡点消失。
+    - **⑤ 降级不可用 ⇒ `failed` ✅**：探针符号 `000001.SZ`（窗口内无 bar ⇒ `ohlcv:000001.SZ:no_data`）⇒ 调真 core 503 ⇒
+      告警 `preopen_degrade_unavailable` + 证据行 `conclusion=failed`（`reason` 含 503 / `overnight_degrade_disabled`，
+      `evidence_id=b3edcef2a1aecceb4528dacc426359dd`），读回 200 同一行。
+    - **真实环境一轮证据行 ✅**：共享 QA `tellurion` 库 `run.run_evidence` 落 `kind=premarket_job`、`conclusion=healthy`
+      1 行（`subject_id=premarket_job:preopen:2026-12-16`、`evidence_id=5339ad185b0d7561de83f95c6c87f15e`）；部署版 orchestration
+      `GET http://10.43.121.209:8088/api/runs/premarket/2026-12-16`（service 真 JWT）⇒ 200 同一行（`payload_hash` 一致）。
+  - **✅ 无遗留未验证项（2026-12-16 收口核对）**：① 探针真实环境已跑（见上）；探针不识别停牌（最新 bar 不到上一交易日
+    ⇒ stale ⇒ 保守降级），属已登记的行为口径、不是未验证；② 缺数据 `degraded` 结论已由 QA 真栈补齐（见上 ④）；
+    ③ 读回面已由子单落地（`GET /api/runs/premarket/{trading_day}`，真栈读回已验）；
+    ④ `-preopen-missing-inputs` 静态占位已删除（防止静态配置冒充「已探明」），静态探针仅保留给测试 / 维护窗口。
+  - **判据**：`go test ./internal/queue -run TestPreOpenJob -v`（交易日判定 / 幂等重放 / 缺日历即失败 /
+    降级入口不可用时告警 + 结论 `failed`）；无 DB 的 PG 腿按仓内约定 SKIP 并点名 `ORCHESTRATION_TEST_DSN`。
+- **① 目标**：按交易日历在**开盘前固定时点**触发一次盘前作业，产出当日盘前结论并留痕；失败或缺数据时**告警并保守降级**，不静默跳过、不把「没跑」当成「正常」。
+- **② 上下文**：本仓 `internal/queue` 已有队列 / worker / 固定间隔调度与键去重（`SkillScheduler` 同款骨架）；core `pkg/risk/overnight.go` 的 `ApplyOvernightDegrade` 由 `ConservativeCapMultiplier`（halt→0）钉住口径，扣在 `E-V32-3` 收口后已有生产调用点。
+- **③ 要求（施工时的可判定口径）**：
+  ① **哪个作业**：`job_kind=preopen`，固定时点 = 交易所开盘前 N 分钟（时区 `Asia/Shanghai`，N 走配置）；**哪个交易日** = 不早于今天的下一个交易日 `trading_day`（日历不可用 ⇒ 作业失败并告警，不猜日期）。
+  ② **幂等**：键 = `(job_kind=preopen, trading_day)`，重复触发返回既有行、不重跑；跨重启不重复执行。
+  ③ **审计写哪里**：写 `run.run_evidence`（新增 `kind=premarket_job`，同批改 `internal/queue/ddl.go` 的词表与 `ddl_test.go` 白名单），**不建第二本账**；一行记 `trading_day` / 触发时点 / 结论三态 / 原因。
+  ④ **失败与降级**：作业失败或缺数据 ⇒ 调用 core 的盘前降级入口，把 `conservative_default` 落成当日生效；core 入口不可用 ⇒ 告警（`SkillAlarm` 通道）+ 结论 `failed`，**不得静默放行**。
+  ⑤ **判据**：`go test ./internal/queue -run TestPreOpenJob -v`（交易日判定 / 幂等重放 / 缺日历即失败 / 降级入口不可用时告警）。
+- **④ 约束与非目标**：不在本仓定义降级乘数或风控规则（归 core `pkg/risk`）；不读 core 的 `quant.*` / `risk.*` 表（服务间只走 HTTP）；不新增第二套调度器；不改 `run.backtest_jobs` 等既有表的结构；不把「未按时运行」记成成功。
+- **⑤ 验收**：上面 ⑤ 的测试真跑绿；审计行可读回（`kind=premarket_job`）；无 DB 的用例按仓内约定 SKIP 并点名 `ORCHESTRATION_TEST_DSN` 缺失。
+  - **真栈一轮（2026-12-16，缺数据 ⇒ `degraded`）✅**：隔离 orchestration `a58807f` + 隔离 core `800e48c` + QA data-service，
+    探针 `999999.SH` 无数据 ⇒ 作业结束日志 `preopen: 2026-12-16 conclusion=degraded recorded`，
+    `run.run_evidence` 1 行（`kind=premarket_job`、`subject_id=preopen:2026-12-16`、`conclusion=degraded`、
+    `posture=halt`、`cap_multiplier=0`、`threshold_set_version=ts-2026-12-policy-v1`、`post_max_position_weight=0`）。
+  - **读回一致 ✅**：`GET /api/runs/premarket/2026-12-16` 200，`evidence_id` 与库内行一致、`degradation` 字段与决策一致。
+  - **重启幂等 ✅**：同库同参数同 `trading_day` 重启 orchestration 重跑，`run.run_evidence` 仍为 1 行。
+- **⑥ 边界**：`internal/queue`（作业 + DDL 词表）、必要的读面与用例、本台账；core 侧入口已在 core 仓落地。
+- **依赖 core 提供什么入口**：**已满足（2026-12-16）**——core 提供 `POST /api/risk/overnight_degrade` 并把
+  `internal/repoguard/governance_overnight_unwired_test.go` 的「零生产调用点」改为接线断言。
+
+> **🔍 2026-12-16 收口核验（docs-governance，只改文档；当时状态保持 🔶，该卡点同日已由 QA 真栈解除）**：当时本条
+> **不转 ✅ 的唯一原因是 ④ 的 `degraded` 真栈结论不可达**，且该阻塞在**本仓之外**——真 core 503 `overnight_degrade_disabled`、
+> 隔离 core 409 `overnight_not_configured`（risk 快照无 `overnight_budget` 族、该族未校准不可 active）。其余 4 条真栈腿与
+> 「真实环境一轮证据行」为 QA 宿主侧自述（`~/qa-evidence/2026-12-16/06-premarket-job-acceptance.log`），不在当时沙箱，
+> 曾未独立核验；本仓内可核部分已复跑：`go test ./internal/queue -run TestPreOpenJob -count=1` 绿，
+> `internal/queue/preopen{,_probe,_http}.go` 与 `internal/httpapi/evidence.go` 的读回面均在。
+> 当时的重开条件（risk `overnight_budget` 阈值集校准并允许启用 + core 打开 `governance.overnight_degrade.enabled`）
+> 已由同日 QA 真栈的一轮 `degraded` 证据行满足（payload 带 `threshold_set_version=ts-2026-12-policy-v1`），本条随之转 ✅。
+> 子单 `ORCH-V32-P3-PREMARKET-READBACK` 保持已归档 ✅。
+
+> **收口记录（2026-12-16）**：QA 真栈补齐 ④ 后本条转 ✅ 并由活跃层移入本节。收口核对：① 真栈 5/5
+> （交易日判定 / 提前量 / 幂等重放 / 降级不可用 `failed` / 缺数据 `degraded`）；② 六字段 ⑤ 补「真栈一轮 / 读回一致 /
+> 重启幂等」三行（见上）；③ 原「未验证」四条逐条核对，无遗留属实项；④ 子单 `ORCH-V32-P3-PREMARKET-READBACK`
+> 保持已归档 ✅、未动。本批零代码、零 DDL、零 contracts 变更；同批订正 `AGENTS.md` 盘前作业现状句与
+> `docs/TASKS.md` frontmatter / §一 摘要。
