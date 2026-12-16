@@ -12,12 +12,12 @@ verified-by: 2026-12-16 台账收口核验（docs-governance，只改文档）�
 
 ## 一、未做 / 挂起 / 外部依赖
 
-> 本节 = **两条**：`ORCH-V32-P3-PREMARKET-JOB`（✅ 已接线 + 2026-12-16 真栈验收 4/5 + 真实环境证据行已验；仅剩 🔶 缺数据 `degraded` 被 risk 校准门禁阻塞，故留在活跃层）与 `I-V43.P2` 参数包执行宿主（⏸）；其子单 `ORCH-V32-P3-PREMARKET-READBACK`（✅ 2026-12-16）原文已逐字移入 [`docs/archive/tasks-archive-2026-12.md`](archive/tasks-archive-2026-12.md)，主单保留指针。2026-12-16 台账瘦身：已收口条目（`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`、v2 实现设计三单、`ORCH-V3-M3A/M3B/M3C`、`ORCH-V3-M4-MODEL-EVAL`、`ORCH-V3-M0-RESEARCH-LEDGER`、`ORCH-V2-V43-P5-REPORT-EVIDENCE`、`ORCH-CI-GATES`、`ORCH-V2-P1A-REPLAY-JOB` / `P1C-CORRELATION-EVIDENCE`、`ORCH-TEST-PROMOTION-REVIEW-RED`，以及 ❌ 关闭的`ORCH-V2-SKILL-EVENT-TRIGGER-CLOSE`）原文逐字移入 [`docs/archive/tasks-archive-2026-12.md`](archive/tasks-archive-2026-12.md)。
+> 本节 = **两条**：`ORCH-V32-P3-PREMARKET-JOB`（🔶 进行中：作业与探针已接线并合并（PR #14 / merge `0ec6329`）+ 2026-12-16 真栈验收 4/5 + 真实环境证据行已验；仅缺「缺数据 ⇒ `degraded`」一条真栈证据行、卡在 risk 校准门禁，故留在活跃层）与 `I-V43.P2` 参数包执行宿主（⏸）；其子单 `ORCH-V32-P3-PREMARKET-READBACK`（✅ 2026-12-16）原文已逐字移入 [`docs/archive/tasks-archive-2026-12.md`](archive/tasks-archive-2026-12.md)，主单保留指针。2026-12-16 台账瘦身：已收口条目（`ORCH-V27-WFA-SPLIT-SINGLE-SOURCE`、v2 实现设计三单、`ORCH-V3-M3A/M3B/M3C`、`ORCH-V3-M4-MODEL-EVAL`、`ORCH-V3-M0-RESEARCH-LEDGER`、`ORCH-V2-V43-P5-REPORT-EVIDENCE`、`ORCH-CI-GATES`、`ORCH-V2-P1A-REPLAY-JOB` / `P1C-CORRELATION-EVIDENCE`、`ORCH-TEST-PROMOTION-REVIEW-RED`，以及 ❌ 关闭的`ORCH-V2-SKILL-EVENT-TRIGGER-CLOSE`）原文逐字移入 [`docs/archive/tasks-archive-2026-12.md`](archive/tasks-archive-2026-12.md)。
 
-#### `ORCH-V32-P3-PREMARKET-JOB` ｜ 盘前固定时点作业（`I-V32.P3`，验收 `E-V32-2`）[P1] ✅ 已接线（2026-12-16 施工；2026-12-16 QA 真栈验收 4/5 + 证据行已验；缺数据 `degraded` 🔶 被 risk 校准门禁阻塞）
+#### `ORCH-V32-P3-PREMARKET-JOB` ｜ 盘前固定时点作业（`I-V32.P3`，验收 `E-V32-2`）[P1] 🔶 进行中（2026-12-16：作业与探针已接线并合并（PR #14 / merge `0ec6329`）；仅剩「缺数据 ⇒ `degraded`」一条真栈证据行未拿到，见正文 ④ 与「未验证」）
 
 > 子单：读回面 = [`ORCH-V32-P3-PREMARKET-READBACK`](archive/tasks-archive-2026-12.md#orch-v32-p3-premarket-readback)（✅ 2026-12-16，原文已归档；
-> `GET /api/runs/premarket/{trading_day}`）；真数据探针接线在同日主单施工记录内（验收只到单测，真栈 🔶）。
+> `GET /api/runs/premarket/{trading_day}`）；真数据探针接线在同日主单施工记录内（真栈验收见正文 ④/⑤ 与「未验证」）。
 
 > 来源：`tellurion-docs:docs/design/v2-0-implementation-design.md` §3 第 707 行 `I-V32.P3`（落点 = 本仓
 > `internal/queue` 盘前固定时点作业，验收 `E-V32-2`、判据 `go test ./internal/queue -run TestPreOpenJob -v`）；
@@ -43,6 +43,9 @@ verified-by: 2026-12-16 台账收口核验（docs-governance，只改文档）�
       `DATA_URL` + `-preopen-probe-symbols`，任一缺失即拒绝启动；`-preopen-probe-lookback-days` 默认 10）。
     - `internal/httpapi/evidence.go`（子单 `ORCH-V32-P3-PREMARKET-READBACK`）：`GET /api/runs/premarket/{trading_day}`
       读回三态 + 触发时点 + 原因，复用 `EvidenceStore.ListEvidenceBySubject`，不新造存储。
+  - **合并（2026-12-16）**：作业骨架（`preopen.go` / `preopen_http.go` / `evidence_premarket.go`）落 `90080bb`；
+    真数据探针与读回面接线 = PR #14 / merge `0ec6329`（`feat(preopen): premarket evidence readback + real data probe (#14)`）；
+    两者均已在 `origin/main`。
   - **✅ 已接线（真跑绿）**：交易日判定（不早于今天的第一个交易日）；开盘前提前量（时区/开盘时刻/提前量走配置）；
     幂等（键 `(preopen, trading_day)`，证据在 `run.run_evidence`，跨重启靠证据存在性去重，不重调 core、不写第二行）；
     缺数据 ⇒ 调 core 入口并记 `degraded`；core 入口不可用 ⇒ 告警 + 记 `failed`（不静默放行）；未到盘前时点不动作；
