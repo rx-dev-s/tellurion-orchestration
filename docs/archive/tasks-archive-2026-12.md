@@ -13,7 +13,7 @@
 | `ORCH-V2-P2B-SHADOW-JOB` | 影子任务的车道隔离 + 证据（`I-V25.P4`） | 2026-12-01 | 见下表「施工记录」 | `go test ./internal/queue -run TestShadowJob -v`；[ADR 0004](../adr/0004-shadow-lane-isolation.md) |
 | `ORCH-V2-P2D-SKILL-EXEC` | 技能宿主执行（`I-V40.P3`：独立车道 + 锁定参数原字节 + 证据合并 + 调度触发） | 2026-12-04（第一切片 2026-12-01） | 见下表「收口记录」 | `go test ./internal/queue -run 'TestSkillExecution\|TestSkillHostWritesMergedEvidence\|TestSkillScheduler' -v`；[ADR 0005](../adr/0005-skill-host-execution.md) |
 | `ORCH-V2-V43-P5-REPORT-EVIDENCE` | 报告类证据入账（B1/B2 本仓已落；B3 core 写 OOS 证据 + 消费） | 2026-12-15 | core `1a5535b`（PR #18） | 归档「2026-12-15 收口」节；core `go test ./cmd/analysis/ -run 'TestOOSEvidence|...'` |
-| `ORCH-TEST-PROMOTION-REVIEW-RED` | `TestPromotionReviewEndpoint` 既有红（有限期例外的到期判定 vs 用例死写日期） | 2026-12-15 | `4a17e60`（测试腿） | `go test ./internal/httpapi -run TestPromotion -count=1 -v`；全量 `go test ./... -count=1 -coverprofile`（total 56.9% ≥ 门 51%） |
+| `ORCH-TEST-PROMOTION-REVIEW-RED` | `TestPromotionReviewEndpoint` 既有红（有限期例外的到期判定 vs 用例死写日期） | 2026-12-15（2026-12-18 复核绿） | PR #1 merge `7047025`（测试腿 `54a8127`，归档 `4471d2d`） | `go test ./internal/httpapi -run TestPromotion -count=1 -v`；全量 `go test ./... -count=1 -coverprofile`（total 56.9% ≥ 门 51%）；2026-12-18 复核全仓 ok（total 57.5%） |
 | `ORCH-V27-WFA-SPLIT-SINGLE-SOURCE` | 见原文标题 | 2026-12 | 见原文 | [原文](#ORCH-V27-WFA-SPLIT-SINGLE-SOURCE) |
 | `ORCH-V3-M3A-DUAL-RUN-CONTROL` | 见原文标题 | 2026-12 | 见原文 | [原文](#ORCH-V3-M3A-DUAL-RUN-CONTROL) |
 | `ORCH-V3-M3B-MONITOR-SCHEDULE` | 见原文标题 | 2026-12 | 见原文 | [原文](#ORCH-V3-M3B-MONITOR-SCHEDULE) |
@@ -159,7 +159,7 @@
 > **影响**：本仓全量 `go test ./...` 因此为红；`gofmt` / `go build` / `go vet` 与其余用例不受影响。
 > **下一步**：定位 `role separation` 的「有限期例外」判定（`internal/httpapi/promotion_test.go` 用例与对应服务端校验），判断是校验漏读 `reason`+`expires_at`，还是用例的载荷已经和实现漂移；修完后把本条移入归档。
 
-> **收口记录（2026-12-15，测试腿 commit `4a17e60`）**
+> **收口记录（2026-12-15，测试腿 commit `54a8127`，PR #1 merge `7047025`）**
 >
 > - **判定**：用例期望过期，**不是实现漂移**（实现与契约一致，未改生产代码）。
 > - **根因**：`TestPromotionReviewEndpoint` 的例外到期时刻是死日历日（未过期 `2026-12-14` / 过期 `2026-12-01`），按写用例当天（2026-12-07）的墙上时钟挑的；而到期判定在服务层走真实时钟——`internal/httpapi/api.go` 装配 `promotion.New` 时未注入 `Deps.Now`，`nil ⇒ time.Now`（`internal/promotion/service.go` 的 `New`）；用例注入的 `clock`（`baseTime = 2026-10-23`）只落账本 store 的 `created_at`，管不到 `RoleException.valid` 的 `now.Before(expires)`。到 2026-12-15，`2026-12-14` 已成过去 ⇒ 未过期场景被打成 409。
@@ -170,6 +170,13 @@
 > - **环境注记**：本机无 `ORCHESTRATION_TEST_DSN` ⇒ 64 条库侧用例 SKIP、`internal/pgstore` 仅 1.1%（CI 带 `postgres:16` service，真库 total 只会更高）；本机无 gcc/CGO ⇒ `-race` 腿未在本地执行。
 > - **破坏验证**（改完立即还原，工作树只留测试文件一处 diff）：把 `RoleException.valid` 的到期判定改成恒 `true` ⇒ `过期例外 = 201` 红（期望 409 `role_separation_violation`）；原始红（`now` 越过 `2026-12-14`）⇒ `有限期例外 = 409` 红。两侧判据都被咬住。
 > - **边界与后续**：不改 `internal/promotion` 的到期语义与装配——「clock 注入面是否该从 store 扩到 httpapi 服务」属另立单，本单不动；无表 / 接口 / 链路变更，故未改 `db-schema.md` / `api-schema.md` / `dataflow.md`。
+>
+> **2026-12-18 复核（三方会议测试前 P0 复核；只改文档，零代码）**
+>
+> - **复现结果**：当前 `main` 上无法复现红——`go test ./internal/httpapi -run TestPromotion -count=1 -v` 4/4 PASS；`go test ./... -count=1` 全包 `ok`（无 FAIL）；`gofmt -l .` 无输出；`go vet ./...` EXIT=0；`go test ./internal/repoguard -count=1` PASS；覆盖率 `total 57.5%` ≥ 门 51%。
+> - **根因已消**：2026-12-15 测试腿（`54a8127`，PR #1 merge `7047025`）已把两处例外时刻从死日历日改为 `now±24h`，本次复核确认当前树仍为该实现；原文/索引里旧记的 `4a17e60` 为笔误，已按实际合并提交订正为 `54a8127`。
+> - **破坏验证（改完立即还原，工作树只留文档 diff）**：① `RoleException.valid` 到期判定改 `now.Before(expires) || true` ⇒ `TestPromotionReviewEndpoint` 过期例外子用例红（201，期望 409 `role_separation_violation`）且 `TestRoleSeparationExceptionLimitedWindow` 红（「过期例外应拒」）；② HTTP 用例例外时刻回退死日期 `2026-12-14` / `2026-12-01` ⇒ `TestPromotionReviewEndpoint` 有限期例外子用例红（409，期望 201），与 2026-12-14 原文现象一致。两侧判据均有效，还原后复绿。
+> - **结论**：该红已收口、当前无需代码变更；同批订正 2026-12-16 `ORCH-EVIDENCE-DEDUPE-UNIQUE-INDEX` 记录里「除既有登记红…外全 ok」的残留旧口径。
 
 #### ORCH-V2-V43-P5-REPORT-EVIDENCE ✅ 2026-12-15
 
@@ -444,7 +451,7 @@
   - `go test ./internal/queue/... ./internal/monitor/... ./internal/revalidation/... -count=1` 全绿（含 `evidence_dedupe_test.go` 内存判据、服务冲突回读单测）。
   - 真库（`ORCHESTRATION_TEST_DSN=…tellurion_orchestration_test`）：`go test ./internal/pgstore -count=1 -run 'TestPGEvidence_UniqueIndex|TestPGEvidence_Concurrent|TestMigrateIsIdempotentAndCreatesTheWholeSchema|TestPGMigrationsAreReplayable' -v` 全 `PASS`（含两条并发首写用例：只落 1 行 / 8 行且双方同 ID）。
   - `-race`：`go test -race ./internal/queue/... ./internal/monitor/... ./internal/revalidation/...` + 新 PG 并发用例全绿。
-  - 全仓：`ORCHESTRATION_TEST_DSN=… go test ./... -count=1` 除既有登记红 `TestPromotionReviewEndpoint`（`ORCH-TEST-PROMOTION-REVIEW-RED`）外全 `ok`。
+  - 全仓：`ORCHESTRATION_TEST_DSN=… go test ./... -count=1` 除既有登记红 `TestPromotionReviewEndpoint`（`ORCH-TEST-PROMOTION-REVIEW-RED`）外全 `ok`。（2026-12-18 订正：此处「除既有登记红…外」为当时分支上的残留旧口径；该红 2026-12-15 已收口，2026-12-18 复核全包 `ok`。）
 - **⑤ 边界**：本次只加库侧约束与撞键回读；不清理任何历史行、不做跨表去重；`model_evaluation` 等无幂等键 kind 仍只追加（不误伤）。
 
 ## 2026-12-16 台账归档搬入（盘前读回面子单）
